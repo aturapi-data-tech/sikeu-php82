@@ -277,9 +277,11 @@ new class extends Component {
         }
 
         if ($akun->aktif === '1') {
-            $petaList = DB::table('sikeumst_peta_akun_sirus')->where('akun_id', $akunId)->pluck('acc_id_sirus');
+            // bagan dipakai bersama semua entitas → cek peta SEMUA entitas (RS:acc, KLINIK:acc)
+            $petaList = DB::table('sikeumst_peta_akun_sirus')->where('akun_id', $akunId)->orderBy('entitas')->orderBy('acc_id_sirus')
+                ->get(['entitas', 'acc_id_sirus'])->map(fn ($peta) => "{$peta->entitas}:{$peta->acc_id_sirus}");
             if ($petaList->isNotEmpty()) {
-                $this->dispatch('toast', type: 'error', message: "Akun masih tujuan peta SIRUS ({$petaList->take(5)->implode(', ')}" . ($petaList->count() > 5 ? ', ...' : '') . '). Pindahkan petanya dulu.');
+                $this->dispatch('toast', type: 'error', message: "Akun masih tujuan peta akun sumber ({$petaList->take(5)->implode(', ')}" . ($petaList->count() > 5 ? ', ...' : '') . '). Pindahkan petanya dulu.');
                 return;
             }
             if (DB::table('sikeumst_akuns')->where('induk_id', $akunId)->where('aktif', '1')->exists()) {
@@ -316,7 +318,7 @@ new class extends Component {
             return;
         }
         if (DB::table('sikeumst_peta_akun_sirus')->where('akun_id', $akunId)->exists()) {
-            $this->dispatch('toast', type: 'error', message: 'Akun masih tujuan peta SIRUS. Pindahkan petanya dulu.');
+            $this->dispatch('toast', type: 'error', message: 'Akun masih tujuan peta akun sumber (entitas mana pun). Pindahkan petanya dulu.');
             return;
         }
         if (BaganAkun::sudahDipakai($akunId)) {

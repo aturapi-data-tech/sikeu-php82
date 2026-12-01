@@ -65,6 +65,7 @@ new class extends Component {
         : '<b>' . e($label) . '</b>';
     $bagian = [
         'alur' => 'Gambaran alur',
+        'entitas' => 'Entitas RS & Klinik (buku terpisah)',
         'awal' => '1. Pemasangan awal (sekali)',
         'bulanan' => '2. Tutup bulan (rutin)',
         'kunci' => '3. Kunci & buka kunci',
@@ -124,6 +125,20 @@ new class extends Component {
                             </li>
                         @endforeach
                     </ol>
+                </section>
+
+                {{-- ENTITAS --}}
+                <section id="entitas" class="p-6 border scroll-mt-24 bg-canvas border-hairline rounded-2xl dark:bg-gray-900 dark:border-gray-700">
+                    <h2>Entitas RS &amp; Klinik (buku terpisah)</h2>
+                    <p class="mt-2 text-sm">SIKEU memegang <b>dua buku yang terpisah</b>: <b>Rumah Sakit</b> (data dari SIRUS) dan <b>Klinik</b> (data dari SIKLIK).
+                        Pilih entitas lewat tombol <b>Entitas pembukuan</b> di bawah judul halaman — pilihan berlaku di semua halaman pembukuan &amp; laporan sampai diganti.</p>
+                    <ul class="mt-3 text-sm">
+                        <li>Tiap entitas punya sendiri: hasil tarikan &amp; versi, {!! $tautan('master.peta-akun', 'peta akun') !!}, tahun buku &amp; periode (kunci/buka kunci), saldo awal, jurnal umum, tutup buku, Neraca Saldo, Buku Besar, Laba Rugi &amp; Neraca.</li>
+                        <li><b>Bagan akun &amp; susunan laporan dipakai bersama</b>: akun SIKLIK dipetakan ke bagan akun SIKEU yang sama dengan RS.</li>
+                        <li>Kode akun SIKLIK boleh sama dengan kode SIRUS (berasal dari aplikasi lama yang sama) — petanya tetap terpisah, tidak saling menimpa.</li>
+                        <li>Peta akun Klinik dimulai <b>kosong</b>. Tombol <b>Usulan dari Peta RS</b> mengusulkan pasangan untuk akun yang kode <i>dan</i> namanya sama persis dengan peta RS; terapkan satu per satu atau semuanya, lalu petakan sisanya manual. Usulan tidak memosting apa pun.</li>
+                        <li>Laporan gabungan (konsolidasi RS + Klinik) belum tersedia.</li>
+                    </ul>
                 </section>
 
                 {{-- AWAL --}}

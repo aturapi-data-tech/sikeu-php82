@@ -1,6 +1,8 @@
 <?php
 
 use Livewire\Component;
+use Livewire\Attributes\Locked;
+use App\Support\Entitas;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\On;
 use Illuminate\Support\Facades\DB;
@@ -15,6 +17,10 @@ use App\Support\SnapshotJurnal;
  * halaman Buku Besar. Hasil query tidak disimpan di properti publik (#[Computed]).
  */
 new class extends Component {
+    /** Entitas buku yang dibuka — dikirim halaman induk (:entitas="$entitas"), dikunci. */
+    #[Locked]
+    public string $entitas = '';
+
     public string $akunId = '';
     public string $periodeDari = '';
     public string $periodeSampai = '';
@@ -23,6 +29,11 @@ new class extends Component {
     public ?int $rincianIndeks = null;
 
     private const BATAS_BARIS = 3000;
+
+    public function mount(string $entitas = ''): void
+    {
+        $this->entitas = Entitas::ada($entitas) ? $entitas : Entitas::aktif();
+    }
 
     #[On('buku-besar.buka-mutasi')]
     public function buka(string $akunId, string $dari, string $sampai): void
@@ -59,7 +70,7 @@ new class extends Component {
     #[Computed]
     public function periodeList(): array
     {
-        return DB::table('sikeumst_periodes')->orderByDesc('periode')->pluck('periode')->map(fn ($periode) => (string) $periode)->all();
+        return DB::table('sikeumst_periodes')->where('entitas', $this->entitas)->orderByDesc('periode')->pluck('periode')->map(fn ($periode) => (string) $periode)->all();
     }
 
     #[Computed]
@@ -74,7 +85,7 @@ new class extends Component {
         if (!$this->akun || $this->akun->tipe !== 'D') {
             return ['saldo_awal' => 0.0, 'baris' => [], 'saldo_akhir' => 0.0, 'debit' => 0.0, 'kredit' => 0.0, 'terpotong' => false];
         }
-        $hasil = (new BukuBesar())->mutasiAkun($this->akunId, $this->periodeDari, $this->periodeSampai);
+        $hasil = (new BukuBesar($this->entitas))->mutasiAkun($this->akunId, $this->periodeDari, $this->periodeSampai);
         $saldo = $hasil['saldo_awal'];
         foreach ($hasil['baris'] as $indeks => $baris) {
             $saldo = round($saldo + (float) $baris['debit'] - (float) $baris['kredit'], 2);
@@ -99,11 +110,11 @@ new class extends Component {
     public function rincian(): array
     {
         $baris = $this->rincianIndeks !== null ? ($this->mutasi['baris'][$this->rincianIndeks] ?? null) : null;
-        if (!$baris || $baris['sumber'] !== BukuBesar::SUMBER_SIRUS) {
+        if (!$baris || !BukuBesar::sumberSnapshot($baris['sumber'])) {
             return [];
         }
 
-        return (new BukuBesar())->rincianSirus((int) $baris['jurnal_id'], $this->akunId, (string) $baris['akun_lawan_id'], (string) $baris['cabang_kunci']);
+        return (new BukuBesar($this->entitas))->rincianSirus((int) $baris['jurnal_id'], $this->akunId, (string) $baris['akun_lawan_id'], (string) $baris['cabang_kunci']);
     }
 
     /**
@@ -143,7 +154,7 @@ new class extends Component {
                 ikon="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"
                 tutupAlpine="$wire.tutup()">
                 Mutasi & saldo berjalan {{ SnapshotJurnal::labelPeriode($periodeDari ?: now()->format('Ym')) }} s/d {{ SnapshotJurnal::labelPeriode($periodeSampai ?: now()->format('Ym')) }}
-                — baris SIRUS bisa dirinci sampai transaksi aslinya.
+                — baris {{ Entitas::labelSumber($entitas) }} bisa dirinci sampai transaksi aslinya.
                 <x-slot:badge>
                     @if ($akun)
                         <x-badge variant="alternative" class="shrink-0 whitespace-nowrap">Saldo normal {{ $akun->saldo_normal === 'D' ? 'Debit' : 'Kredit' }}</x-badge>
@@ -217,11 +228,11 @@ new class extends Component {
                                         <td class="text-right tabular-nums">{{ (float) $baris['kredit'] != 0 ? Format::uang($baris['kredit']) : '' }}</td>
                                         <td class="text-right tabular-nums whitespace-nowrap {{ $this->saldoBerlawanan($baris['saldo']) ? 'bg-danger-soft text-fg-danger-strong' : '' }}">@if ($this->saldoBerlawanan($baris['saldo']))<x-ikon-peringatan label="Saldo berlawanan dengan saldo normal" /> @endif{{ $this->teksSaldo($baris['saldo']) }}</td>
                                         <td class="ds-c">
-                                            @if ($baris['sumber'] === 'SIRUS')
+                                            @if (BukuBesar::sumberSnapshot($baris['sumber']))
                                                 {{-- ikon saja (tanpa teks): ikon lihat = buka transaksi asli SIRUS; hijau saat rinciannya terbuka --}}
                                                 <x-icon-button :color="$rincianIndeks === $indeks ? 'green' : 'gray'" type="button" wire:click="toggleRincian({{ $indeks }})"
-                                                    aria-expanded="{{ $rincianIndeks === $indeks ? 'true' : 'false' }}" title="{{ $rincianIndeks === $indeks ? 'Tutup' : 'Lihat' }} transaksi asli SIRUS">
-                                                    <span class="sr-only">Rincian transaksi SIRUS {{ $baris['no_jurnal'] }}</span><x-ikon nama="lihat" />
+                                                    aria-expanded="{{ $rincianIndeks === $indeks ? 'true' : 'false' }}" title="{{ $rincianIndeks === $indeks ? 'Tutup' : 'Lihat' }} transaksi asli {{ Entitas::labelSumber($entitas) }}">
+                                                    <span class="sr-only">Rincian transaksi {{ Entitas::labelSumber($entitas) }} {{ $baris['no_jurnal'] }}</span><x-ikon nama="lihat" />
                                                 </x-icon-button>
                                             @else
                                                 <span class="text-xs text-muted">{{ $baris['sumber'] }}</span>
@@ -232,13 +243,13 @@ new class extends Component {
                                         <tr wire:key="mm-rincian-{{ $indeks }}">
                                             <td colspan="8" class="!p-0">
                                                 <div class="px-6 py-3 border-y border-hairline bg-surface-soft dark:bg-gray-950/40 dark:border-gray-700">
-                                                    <p class="mb-2 text-xs font-semibold text-ink dark:text-gray-100">{{ count($this->rincian) }} transaksi SIRUS{{ count($this->rincian) >= 500 ? ' (500 pertama)' : '' }}</p>
+                                                    <p class="mb-2 text-xs font-semibold text-ink dark:text-gray-100">{{ count($this->rincian) }} transaksi {{ Entitas::labelSumber($entitas) }}{{ count($this->rincian) >= 500 ? ' (500 pertama)' : '' }}</p>
                                                     <table class="w-full text-xs">
                                                         <thead>
                                                             <tr class="text-left text-muted dark:text-gray-400">
                                                                 <th class="py-1 pr-3 font-medium">Waktu</th>
                                                                 <th class="py-1 pr-3 font-medium">Transaksi</th>
-                                                                <th class="py-1 pr-3 font-medium">Akun / Lawan SIRUS</th>
+                                                                <th class="py-1 pr-3 font-medium">Akun / Lawan {{ Entitas::labelSumber($entitas) }}</th>
                                                                 <th class="py-1 pr-3 font-medium">Shift</th>
                                                                 <th class="py-1 pr-3 font-medium text-right">Debit</th>
                                                                 <th class="py-1 font-medium text-right">Kredit</th>

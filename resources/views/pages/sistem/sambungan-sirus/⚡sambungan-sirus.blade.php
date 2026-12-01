@@ -1,37 +1,43 @@
 <?php
 
 use Livewire\Component;
-use App\Support\SirusApi;
+use App\Support\Entitas;
+use App\Support\SumberApi;
 
 /**
- * SAMBUNGAN SIRUS — uji API SIRUS (/api/sikeu, JWT, baca saja): pengaturan .env, login token,
- * katalog cabang jurnal, bagan akun. Logika di App\Support\SirusApi::ujiSambungan().
+ * SAMBUNGAN SUMBER DATA — uji API tiap sumber (SIRUS rumah sakit, SIKLIK klinik; /api/sikeu, JWT, baca saja):
+ * pengaturan .env, login token, katalog cabang jurnal (+ sistem yang menjawab), bagan akun.
+ * Logika di App\Support\SumberApi::ujiSambungan().
  */
 new class extends Component {
-    /** @var array<int, array{judul: string, lulus: bool, keterangan: string}> */
+    /** @var array<string, array<int, array{judul: string, lulus: bool, keterangan: string}>> kode sumber => hasil */
     public array $hasilPeriksa = [];
 
     public ?string $waktuPeriksa = null;
 
     public function periksa(): void
     {
-        $this->hasilPeriksa = SirusApi::ujiSambungan();
+        $this->hasilPeriksa = [];
+        foreach (Entitas::daftar() as $info) {
+            $this->hasilPeriksa[$info['sumber']] = SumberApi::untuk($info['sumber'])->ujiSambungan();
+        }
         $this->waktuPeriksa = now()->format('d/m/Y H:i:s');
     }
 };
 ?>
 
 <div>
-    <x-page-title title="Sambungan SIRUS"
-        subtitle="Uji API SIRUS — login token, katalog cabang jurnal, bagan akun" />
+    <x-page-title title="Sambungan Sumber Data"
+        subtitle="Uji API SIRUS (rumah sakit) & SIKLIK (klinik) — login token, katalog cabang jurnal, bagan akun" />
 
     <div class="w-full min-h-[calc(100vh-5rem)] bg-surface-soft dark:bg-gray-900">
         <div class="max-w-3xl px-6 pt-4 pb-6 mx-auto space-y-4">
 
             <div class="p-4 text-sm border rounded-xl border-blue-200 bg-blue-50 text-blue-900 dark:border-blue-800/40 dark:bg-blue-900/20 dark:text-blue-100">
-                SIKEU membaca SIRUS lewat <b>API baca-saja</b> (<code>/api/sikeu</code>, token JWT).
-                Atur <code>SIKEU_API_URL</code>, <code>SIKEU_API_USER</code>, <code>SIKEU_API_PASSWORD</code> di <code>.env</code> SIKEU;
-                di SIRUS isi <code>SIKEU_API_JWT_SECRET</code> dan buat akunnya dengan <code>php artisan sikeu-api:akun</code>.
+                SIKEU membaca tiap sumber lewat <b>API baca-saja</b> (<code>/api/sikeu</code>, token JWT); tiap sumber = satu
+                entitas dengan <b>buku terpisah</b>. Atur di <code>.env</code> SIKEU: <code>SIKEU_SIRUS_API_URL/USER/PASSWORD</code>
+                (nama lama <code>SIKEU_API_*</code> tetap dibaca) dan <code>SIKEU_SIKLIK_API_URL/USER/PASSWORD</code>;
+                di server sumber isi <code>SIKEU_API_JWT_SECRET</code> dan buat akunnya dengan <code>php artisan sikeu-api:akun</code>.
             </div>
 
             <div class="flex items-center gap-3">
@@ -44,9 +50,13 @@ new class extends Component {
                 @endif
             </div>
 
-            @if ($hasilPeriksa)
+            @foreach ($hasilPeriksa as $kodeSumber => $hasilSumber)
+                @php($infoSumber = collect(Entitas::daftar())->firstWhere('sumber', $kodeSumber))
+                <h2 class="pt-2 text-sm font-semibold text-ink dark:text-white">
+                    {{ $infoSumber['label'] ?? strtoupper($kodeSumber) }} — entitas {{ $infoSumber['nama'] ?? '' }} ({{ $infoSumber['kode'] ?? '' }})
+                </h2>
                 <ul class="overflow-hidden border divide-y rounded-xl border-hairline divide-hairline bg-surface-card dark:bg-gray-800 dark:border-gray-700 dark:divide-gray-700">
-                    @foreach ($hasilPeriksa as $hasil)
+                    @foreach ($hasilSumber as $hasil)
                         <li class="flex items-start gap-3 px-4 py-3">
                             <span @class([
                                 'mt-0.5 inline-flex shrink-0 items-center justify-center w-6 h-6 rounded-full text-xs font-bold',
@@ -69,7 +79,7 @@ new class extends Component {
                         </li>
                     @endforeach
                 </ul>
-            @endif
+            @endforeach
         </div>
     </div>
 </div>

@@ -1,6 +1,8 @@
 <?php
 
 use Livewire\Component;
+use Livewire\Attributes\Locked;
+use App\Support\Entitas;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\On;
 use Livewire\Attributes\Url;
@@ -9,7 +11,10 @@ use App\Support\BaganAkun;
 use App\Support\BukuBesar;
 
 /**
- * PETA AKUN SIRUS — pasangan acmst_accounts SIRUS (lewat API /akun) -> akun detail SIKEU.
+ * PETA AKUN SUMBER — PER ENTITAS: akun sumber (RS: SIRUS, KLINIK: SIKLIK; lewat API /akun) -> akun detail SIKEU.
+ * Kode akun sumber boleh kembar antar-entitas (legacy sama) — peta berkunci (entitas, acc_id_sirus), tak saling timpa.
+ * USULAN (entitas selain RS): akun yang kode & namanya sama persis dengan peta RS diusulkan (BaganAkun::usulanPeta);
+ * pemakai menerapkannya sendiri (tiap baris diaudit). Tidak ada yang diposting otomatis.
  * Posting snapshot ditolak bila ada akun SIRUS yang belum dipetakan, jadi layar ini menonjolkan:
  *   BELUM    akun SIRUS baru, belum punya peta
  *   TUJUAN   peta menunjuk akun SIKEU yang nonaktif / bukan detail
@@ -17,9 +22,18 @@ use App\Support\BukuBesar;
  * Toggle "Masuk pembukuan" (kolom dibukukan): akun yang diabaikan tidak diposting — SELURUH transaksi yang menyentuh
  * akun itu (kedua sisinya) dilewati. Sebelum mematikan, tampil dampaknya (akun lawan yang ikut terbuang) dari tarikan
  * terakhir. Berlaku untuk posting berikutnya saja.
- * Daftar SIRUS di-cache 10 menit (BaganAkun::akunSirusList); tombol Muat Ulang mengambil yang terbaru.
+ * Daftar akun sumber di-cache 10 menit per entitas (BaganAkun::akunSumberList); tombol Muat Ulang mengambil yang terbaru.
  */
 new class extends Component {
+    /** Entitas pembukuan halaman ini (RS / KLINIK) — disalin dari sesi saat mount, dikunci supaya aksi tak berbelok. */
+    #[Locked]
+    public string $entitas = '';
+
+    public function mount(): void
+    {
+        $this->entitas = Entitas::aktif();
+    }
+
     public const STATUS_OK = 'OK';
     public const STATUS_BELUM = 'BELUM';
     public const STATUS_TUJUAN = 'TUJUAN';
@@ -48,19 +62,94 @@ new class extends Component {
     {
         $this->galatSirus = null;
         try {
-            BaganAkun::akunSirusList(true);
-            $this->dispatch('toast', type: 'success', message: 'Daftar akun SIRUS diperbarui.');
+            BaganAkun::akunSumberList($this->entitas, true);
+            $this->dispatch('toast', type: 'success', message: 'Daftar akun ' . $this->labelSumber . ' diperbarui.');
         } catch (\Throwable $exception) {
             $this->galatSirus = $exception->getMessage();
         }
-        unset($this->semuaRows);
+        unset($this->semuaRows, $this->usulanList);
+    }
+
+    /** Nama sistem sumber entitas ini: SIRUS / SIKLIK. */
+    #[Computed]
+    public function labelSumber(): string
+    {
+        return Entitas::labelSumber($this->entitas);
+    }
+
+    /** Daftar akun sumber entitas ini (cache 10 menit); galat API → [] dan galatSirus terisi. */
+    private function akunSumberList(): array
+    {
+        try {
+            return BaganAkun::akunSumberList($this->entitas);
+        } catch (\Throwable $exception) {
+            $this->galatSirus = $exception->getMessage();
+
+            return [];
+        }
+    }
+
+    /** Usulan peta dari peta RS (kode & nama sama persis) — hanya untuk entitas selain RS. */
+    #[Computed]
+    public function usulanList(): array
+    {
+        if ($this->entitas === Entitas::BAWAAN) {
+            return [];
+        }
+
+        return BaganAkun::usulanPeta($this->entitas, $this->akunSumberList());
+    }
+
+    public function bukaUsulan(): void
+    {
+        abort_unless(auth()->user()?->can('akun.kelola'), 403);
+        unset($this->usulanList);
+        $this->dispatch('open-modal', name: 'usulan-peta');
+    }
+
+    public function tutupUsulan(): void
+    {
+        $this->dispatch('close-modal', name: 'usulan-peta');
+    }
+
+    /**
+     * Terapkan usulan: satu akun ($accId) atau semua (null). Hanya menulis PETA (tujuan & status masuk pembukuan sama
+     * dengan peta RS); posting tetap lewat Tarik Data › Sahkan. Usulan dihitung ulang di server (bukan dari klien).
+     */
+    public function terapkanUsulan(?string $accId = null): void
+    {
+        abort_unless(auth()->user()?->can('akun.kelola'), 403);
+        unset($this->usulanList);
+        $usulanList = $accId === null ? $this->usulanList : array_intersect_key($this->usulanList, [$accId => true]);
+        if ($usulanList === []) {
+            $this->dispatch('toast', type: 'info', message: 'Tidak ada usulan yang bisa diterapkan.');
+            return;
+        }
+        DB::transaction(function () use ($usulanList) {
+            foreach ($usulanList as $usulan) {
+                if (DB::table('sikeumst_peta_akun_sirus')->where('entitas', $this->entitas)->where('acc_id_sirus', $usulan['acc_id'])->exists()) {
+                    continue;
+                }
+                DB::table('sikeumst_peta_akun_sirus')->insert([
+                    'entitas' => $this->entitas, 'acc_id_sirus' => $usulan['acc_id'], 'nama_sirus' => mb_substr($usulan['acc_name'], 0, 150) ?: null,
+                    'akun_id' => $usulan['akun_id'], 'dibukukan' => $usulan['dibukukan'], 'dibuat_oleh' => auth()->id(), 'created_at' => now(),
+                ]);
+                BaganAkun::catatAudit('TAMBAH_USULAN', 'SIKEUMST_PETA_AKUN_SIRUS', Entitas::kunciAudit($this->entitas, $usulan['acc_id']), null,
+                    ['akun_id' => $usulan['akun_id'], 'dibukukan' => $usulan['dibukukan']], 'Usulan dari peta ' . Entitas::BAWAAN . ' (kode & nama sama)');
+            }
+        });
+        unset($this->semuaRows, $this->usulanList);
+        $this->dispatch('toast', type: 'success', message: count($usulanList) . ' usulan peta diterapkan — periksa lalu Sahkan di Tarik Data.');
+        if ($this->usulanList === []) {
+            $this->tutupUsulan();
+        }
     }
 
     /** Klik toggle: menyalakan langsung; mematikan → tampilkan dampak dulu. */
     public function ubahDibukukan(string $accIdSirus): void
     {
         abort_unless(auth()->user()?->can('akun.kelola'), 403);
-        $peta = DB::table('sikeumst_peta_akun_sirus')->where('acc_id_sirus', $accIdSirus)->first(['acc_id_sirus', 'dibukukan']);
+        $peta = DB::table('sikeumst_peta_akun_sirus')->where('entitas', $this->entitas)->where('acc_id_sirus', $accIdSirus)->first(['acc_id_sirus', 'dibukukan']);
         if (!$peta) {
             $this->dispatch('toast', type: 'error', message: "Akun {$accIdSirus} belum dipetakan — petakan dulu.");
             return;
@@ -69,7 +158,7 @@ new class extends Component {
             $this->simpanDibukukan($accIdSirus, '1');
             return;
         }
-        $dampak = (new BukuBesar())->dampakAbaikan($accIdSirus);
+        $dampak = (new BukuBesar($this->entitas))->dampakAbaikan($accIdSirus);
         $dampak['snap'] = $dampak['snap'] ? (array) $dampak['snap'] : null;
         $this->accAbaikan = $accIdSirus;
         $this->dampak = $dampak;
@@ -93,9 +182,9 @@ new class extends Component {
 
     private function simpanDibukukan(string $accIdSirus, string $nilai): void
     {
-        $lama = DB::table('sikeumst_peta_akun_sirus')->where('acc_id_sirus', $accIdSirus)->value('dibukukan');
-        DB::table('sikeumst_peta_akun_sirus')->where('acc_id_sirus', $accIdSirus)->update(['dibukukan' => $nilai, 'updated_at' => now()]);
-        BaganAkun::catatAudit('UBAH_DIBUKUKAN', 'SIKEUMST_PETA_AKUN_SIRUS', $accIdSirus, ['dibukukan' => $lama], ['dibukukan' => $nilai]);
+        $lama = DB::table('sikeumst_peta_akun_sirus')->where('entitas', $this->entitas)->where('acc_id_sirus', $accIdSirus)->value('dibukukan');
+        DB::table('sikeumst_peta_akun_sirus')->where('entitas', $this->entitas)->where('acc_id_sirus', $accIdSirus)->update(['dibukukan' => $nilai, 'updated_at' => now()]);
+        BaganAkun::catatAudit('UBAH_DIBUKUKAN', 'SIKEUMST_PETA_AKUN_SIRUS', Entitas::kunciAudit($this->entitas, $accIdSirus), ['dibukukan' => $lama], ['dibukukan' => $nilai]);
         unset($this->semuaRows);
         $this->dispatch('toast', type: 'success', message: $nilai === '1'
             ? "Akun {$accIdSirus} kembali masuk pembukuan (berlaku untuk posting berikutnya)."
@@ -115,23 +204,19 @@ new class extends Component {
     #[On('master.peta-akun.saved')]
     public function refreshAfterSaved(): void
     {
-        unset($this->semuaRows);
+        unset($this->semuaRows, $this->usulanList);
     }
 
     /** Gabungan daftar SIRUS + tabel peta, lengkap dengan status tiap baris. */
     #[Computed]
     public function semuaRows(): array
     {
-        $akunSirusList = [];
         $this->galatSirus = null;
-        try {
-            $akunSirusList = BaganAkun::akunSirusList();
-        } catch (\Throwable $exception) {
-            $this->galatSirus = $exception->getMessage();
-        }
+        $akunSirusList = $this->akunSumberList();
 
         $petaList = DB::table('sikeumst_peta_akun_sirus as p')
             ->leftJoin('sikeumst_akuns as a', 'a.akun_id', '=', 'p.akun_id')
+            ->where('p.entitas', $this->entitas)
             ->get(['p.acc_id_sirus', 'p.nama_sirus', 'p.akun_id', 'p.dibukukan', 'a.nama as nama_akun', 'a.aktif as aktif_akun', 'a.tipe as tipe_akun'])
             ->keyBy('acc_id_sirus');
 
@@ -206,8 +291,10 @@ new class extends Component {
 <div>
 
     <x-page-title
-        title="Peta Akun SIRUS"
-        subtitle="Setiap akun SIRUS harus punya pasangan akun detail SIKEU — snapshot tidak bisa diposting bila ada yang belum dipetakan" />
+        title="Peta Akun {{ $this->labelSumber }}"
+        subtitle="{{ Entitas::nama($entitas) }}: setiap akun {{ $this->labelSumber }} harus punya pasangan akun detail SIKEU — snapshot tidak bisa diposting bila ada yang belum dipetakan" />
+
+    <x-pilih-entitas :entitas="$entitas" />
 
     <div class="w-full h-[calc(100vh-5rem)] flex flex-col bg-surface-soft dark:bg-gray-900">
         <div class="flex flex-col flex-1 min-h-0 px-6 pt-2 pb-6">
@@ -219,7 +306,7 @@ new class extends Component {
                         <div class="w-full sm:w-80">
                             <x-input-label for="searchKeyword" value="Cari" class="sr-only" />
                             <x-text-input id="searchKeyword" type="text" wire:model.live.debounce.300ms="searchKeyword"
-                                placeholder="Cari kode / nama akun SIRUS atau SIKEU..." class="block w-full" />
+                                placeholder="Cari kode / nama akun {{ $this->labelSumber }} atau SIKEU..." class="block w-full" />
                         </div>
                         <div class="w-full sm:w-64">
                             <x-input-label for="filterStatus" value="Status" class="sr-only" />
@@ -228,7 +315,7 @@ new class extends Component {
                                 <option value="MASALAH">Perlu perhatian (selain OK)</option>
                                 <option value="BELUM">Belum dipetakan</option>
                                 <option value="TUJUAN">Tujuan nonaktif / bukan detail</option>
-                                <option value="HILANG">Sudah tak ada di SIRUS</option>
+                                <option value="HILANG">Sudah tak ada di {{ $this->labelSumber }}</option>
                                 <option value="OK">OK</option>
                                 <option value="DIABAIKAN">Diabaikan dari pembukuan</option>
                             </x-select-input>
@@ -242,15 +329,23 @@ new class extends Component {
                         <x-badge :variant="($jumlah['HILANG'] ?? 0) > 0 ? 'warning' : 'gray'">Hilang {{ $jumlah['HILANG'] ?? 0 }}</x-badge>
                         <x-badge :variant="$jumlah['DIABAIKAN'] > 0 ? 'info' : 'gray'">Diabaikan {{ $jumlah['DIABAIKAN'] }}</x-badge>
                         <x-secondary-button type="button" wire:click="muatUlangSirus" wire:loading.attr="disabled" wire:target="muatUlangSirus">
-                            <span wire:loading.remove wire:target="muatUlangSirus" class="inline-flex items-center gap-2"><x-ikon nama="muat-ulang" /> Muat Ulang dari SIRUS</span>
+                            <span wire:loading.remove wire:target="muatUlangSirus" class="inline-flex items-center gap-2"><x-ikon nama="muat-ulang" /> Muat Ulang dari {{ $this->labelSumber }}</span>
                             <span wire:loading wire:target="muatUlangSirus">Memuat...</span>
                         </x-secondary-button>
+                        @if ($entitas !== Entitas::BAWAAN)
+                            @can('akun.kelola')
+                                <x-outline-button type="button" wire:click="bukaUsulan" :disabled="count($this->usulanList) === 0"
+                                    title="Akun {{ $this->labelSumber }} yang kode & namanya sama persis dengan peta {{ Entitas::nama(Entitas::BAWAAN) }}">
+                                    <x-ikon nama="salin" /> Usulan dari Peta {{ Entitas::BAWAAN }} ({{ count($this->usulanList) }})
+                                </x-outline-button>
+                            @endcan
+                        @endif
                         <x-toolbar-refresh-reset :label="null" />
                     </div>
                 </div>
                 @if ($galatSirus)
                     <div class="px-3 py-2 mt-3 text-sm rounded-lg bg-danger-soft text-fg-danger-strong">
-                        API SIRUS tidak terbaca ({{ $galatSirus }}). Yang tampil hanya peta tersimpan — akun SIRUS baru belum terlihat.
+                        API {{ $this->labelSumber }} tidak terbaca ({{ $galatSirus }}). Yang tampil hanya peta tersimpan — akun {{ $this->labelSumber }} baru belum terlihat.
                     </div>
                 @endif
             </div>
@@ -261,8 +356,8 @@ new class extends Component {
                     <table class="ds-table ds-table-entri">
                         <thead class="sticky top-0 z-10">
                             <tr>
-                                <th>Akun SIRUS</th>
-                                <th>Nama di SIRUS</th>
+                                <th>Akun {{ $this->labelSumber }}</th>
+                                <th>Nama di {{ $this->labelSumber }}</th>
                                 <th class="ds-c">D/K</th>
                                 <th>Akun SIKEU</th>
                                 <th class="ds-c">Status</th>
@@ -279,7 +374,7 @@ new class extends Component {
                                     <td>
                                         <div class="text-ink dark:text-gray-200">{{ $row['nama_sirus'] ?: '-' }}</div>
                                         @if ($row['aktif_sirus'] === false)
-                                            <span class="text-xs text-muted dark:text-gray-400">nonaktif di SIRUS</span>
+                                            <span class="text-xs text-muted dark:text-gray-400">nonaktif di {{ $this->labelSumber }}</span>
                                         @endif
                                     </td>
                                     <td class="ds-c font-mono">{{ $row['dk_sirus'] ?: '-' }}</td>
@@ -296,7 +391,7 @@ new class extends Component {
                                             @case('OK') <x-badge variant="success">OK</x-badge> @break
                                             @case('BELUM') <x-badge variant="danger">Belum</x-badge> @break
                                             @case('TUJUAN') <x-badge variant="danger">Tujuan nonaktif</x-badge> @break
-                                            @case('HILANG') <x-badge variant="warning">Tak ada di SIRUS</x-badge> @break
+                                            @case('HILANG') <x-badge variant="warning">Tak ada di {{ $this->labelSumber }}</x-badge> @break
                                         @endswitch
                                     </td>
                                     <td class="ds-c">
@@ -319,7 +414,7 @@ new class extends Component {
                                                 @if ($row['status'] === 'HILANG')
                                                     <x-action-delete :action="'requestDelete(\'' . $row['acc_id'] . '\')'"
                                                         title="Hapus Peta"
-                                                        message="Akun {{ $row['acc_id'] }} sudah tidak ada di SIRUS. Hapus petanya?" />
+                                                        message="Akun {{ $row['acc_id'] }} sudah tidak ada di {{ $this->labelSumber }}. Hapus petanya?" />
                                                 @endif
                                             </div>
                                         </td>
@@ -342,7 +437,7 @@ new class extends Component {
                 <div class="flex flex-col">
                     <x-modul-dokumen.header judul="Abaikan akun {{ $accAbaikan }} dari pembukuan?"
                         ikon="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" tutupAlpine="$wire.tutupDampak()">
-                        Jurnal SIRUS berpasangan — seluruh transaksi yang menyentuh akun ini ikut terbuang, termasuk sisi lawannya.
+                        Jurnal {{ $this->labelSumber }} berpasangan — seluruh transaksi yang menyentuh akun ini ikut terbuang, termasuk sisi lawannya.
                     </x-modul-dokumen.header>
                     <div class="p-5 space-y-4 text-sm bg-canvas text-body dark:bg-gray-900 dark:text-gray-300">
                         @if ($dampak && $dampak['snap'])
@@ -366,7 +461,7 @@ new class extends Component {
                                 </div>
                             @endif
                         @else
-                            <p class="italic text-muted">Belum ada tarikan SIRUS untuk dihitung dampaknya.</p>
+                            <p class="italic text-muted">Belum ada tarikan {{ $this->labelSumber }} untuk dihitung dampaknya.</p>
                         @endif
                         <div class="flex gap-2 px-3 py-2 rounded-lg bg-warning-soft text-fg-warning">
                             <x-ikon-peringatan />
@@ -381,8 +476,51 @@ new class extends Component {
                 </div>
             </x-modal>
 
+            {{-- USULAN PETA DARI ENTITAS RS (kode & nama sama persis) --}}
+            @if ($entitas !== Entitas::BAWAAN)
+                <x-modal name="usulan-peta" size="2xl">
+                    <div class="flex flex-col">
+                        <x-modul-dokumen.header judul="Usulan peta dari {{ Entitas::nama(Entitas::BAWAAN) }}"
+                            ikon="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" tutupAlpine="$wire.tutupUsulan()">
+                            Akun {{ $this->labelSumber }} yang KODE dan NAMANYA sama persis dengan akun di peta {{ Entitas::BAWAAN }}. Kode sama tetapi nama beda tidak diusulkan.
+                        </x-modul-dokumen.header>
+                        <div class="p-5 space-y-4 text-sm bg-canvas text-body dark:bg-gray-900 dark:text-gray-300">
+                            @if (count($this->usulanList) === 0)
+                                <p class="italic text-muted">Tidak ada usulan — petakan manual dari tabel.</p>
+                            @else
+                                <div class="overflow-auto border max-h-96 rounded-xl border-hairline dark:border-gray-700">
+                                    <table class="ds-table ds-table-entri">
+                                        <thead class="sticky top-0"><tr><th>Akun {{ $this->labelSumber }}</th><th>Usulan akun SIKEU</th><th class="ds-c">Masuk pembukuan</th><th class="ds-c">Aksi</th></tr></thead>
+                                        <tbody>
+                                            @foreach ($this->usulanList as $usulan)
+                                                <tr wire:key="usulan-{{ $usulan['acc_id'] }}">
+                                                    <td><span class="font-mono text-xs">{{ $usulan['acc_id'] }}</span> {{ $usulan['acc_name'] }}</td>
+                                                    <td><span class="font-mono text-xs">{{ $usulan['akun_id'] }}</span> {{ $usulan['nama_akun'] }}</td>
+                                                    <td class="ds-c">{{ $usulan['dibukukan'] === '1' ? 'Ya' : 'Tidak' }}</td>
+                                                    <td class="ds-c"><x-secondary-button kecil type="button" wire:click="terapkanUsulan('{{ $usulan['acc_id'] }}')"><x-ikon nama="setujui" /> Terapkan</x-secondary-button></td>
+                                                </tr>
+                                            @endforeach
+                                        </tbody>
+                                    </table>
+                                </div>
+                            @endif
+                            <div class="flex gap-2 px-3 py-2 rounded-lg bg-warning-soft text-fg-warning">
+                                <x-ikon-peringatan />
+                                <p>Usulan hanya mengisi peta — tidak ada jurnal yang diposting. Periksa hasilnya, lalu sahkan di Tarik Data. Akun yang tidak diusulkan tetap wajib dipetakan manual.</p>
+                            </div>
+                            <div class="flex justify-end gap-2">
+                                <x-secondary-button type="button" wire:click="tutupUsulan"><x-ikon nama="batal" /> Tutup</x-secondary-button>
+                                @if (count($this->usulanList) > 0)
+                                    <x-primary-button type="button" wire:click="terapkanUsulan"><x-ikon nama="setujui" /> Terapkan Semua ({{ count($this->usulanList) }})</x-primary-button>
+                                @endif
+                            </div>
+                        </div>
+                    </div>
+                </x-modal>
+            @endif
+
             @can('akun.kelola')
-                <livewire:pages::master.peta-akun.peta-akun-actions wire:key="peta-akun-actions" />
+                <livewire:pages::master.peta-akun.peta-akun-actions :entitas="$entitas" wire:key="peta-akun-actions-{{ $entitas }}" />
             @endcan
 
         </div>

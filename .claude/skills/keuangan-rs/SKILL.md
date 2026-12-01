@@ -70,6 +70,10 @@ SIRUS ─(API /api/sikeu, per cabang)─► Snapshot versi (beku) ─(Sahkan & P
                                                                                      ▼
                                                Neraca Saldo · Buku Besar · (Laporan) ─► Kunci periode
 ```
+
+**Dua entitas, buku terpisah** (sejak DDL 12): alur di atas berjalan sendiri-sendiri untuk **RS** (sumber SIRUS) dan
+**KLINIK** (sumber SIKLIK — cabang RJ, BAYAR RJ, SLS apotek, RCV pembelian, CASH IN/OUT; tanpa UGD/RI; shift selalu "1").
+Bagan akun & template laporan sama; peta akun, periode, kunci, saldo awal, tutup buku per entitas. Lihat `docs/multi-sumber.md`.
 Kode: `SnapshotJurnal`, `BukuBesar`, `BaganAkun`, `FormatKodeAkun`. Detail teknis di `CLAUDE.md` SIKEU §4–8.
 
 ---

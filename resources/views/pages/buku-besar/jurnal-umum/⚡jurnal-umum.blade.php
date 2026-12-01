@@ -1,6 +1,8 @@
 <?php
 
 use Livewire\Component;
+use Livewire\Attributes\Locked;
+use App\Support\Entitas;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Url;
 use Illuminate\Support\Facades\DB;
@@ -16,6 +18,10 @@ use App\Support\SnapshotJurnal;
  * Salin sebagai pembalik (periode sudah dikunci). Logika di App\Support\JurnalUmum.
  */
 new class extends Component {
+    /** Entitas pembukuan halaman ini (RS / KLINIK) — disalin dari sesi saat mount, dikunci supaya aksi tak berbelok. */
+    #[Locked]
+    public string $entitas = '';
+
     #[Url(as: 'periode', except: '')]
     public string $periode = '';
 
@@ -38,13 +44,14 @@ new class extends Component {
 
     public function mount(): void
     {
+        $this->entitas = Entitas::aktif();
         if (!SnapshotJurnal::periodeValid($this->periode)) {
-            $this->periode = (string) (DB::table('sikeumst_periodes')->where('status', 'B')->min('periode')
-                ?? DB::table('sikeumst_periodes')->max('periode') ?? now()->format('Ym'));
+            $this->periode = (string) (DB::table('sikeumst_periodes')->where('entitas', $this->entitas)->where('status', 'B')->min('periode')
+                ?? DB::table('sikeumst_periodes')->where('entitas', $this->entitas)->max('periode') ?? now()->format('Ym'));
         }
         // ?baru=1 (mis. dari tombol Jurnal Umum di Neraca Saldo): langsung buka form jurnal baru di periode itu
         if (request()->boolean('baru') && auth()->user()?->can('jurnal.entri')
-            && DB::table('sikeumst_periodes')->where('periode', $this->periode)->where('status', 'B')->exists()) {
+            && DB::table('sikeumst_periodes')->where('entitas', $this->entitas)->where('periode', $this->periode)->where('status', 'B')->exists()) {
             $this->buatBaru();
         }
     }
@@ -52,14 +59,14 @@ new class extends Component {
     #[Computed]
     public function periodeList(): array
     {
-        return DB::table('sikeumst_periodes')->orderByDesc('periode')->pluck('status', 'periode')->all();
+        return DB::table('sikeumst_periodes')->where('entitas', $this->entitas)->orderByDesc('periode')->pluck('status', 'periode')->all();
     }
 
     #[Computed]
     public function rows()
     {
         $query = DB::table('sikeutxn_jurnal_hdrs as h')->leftJoin('users as u', 'u.id', '=', 'h.dibuat_oleh')
-            ->where('h.sumber', JurnalUmum::SUMBER)->where('h.periode', $this->periode)
+            ->where('h.entitas', $this->entitas)->where('h.sumber', JurnalUmum::SUMBER)->where('h.periode', $this->periode)
             ->orderByDesc('h.tanggal')->orderByDesc('h.jurnal_id')
             ->select('h.jurnal_id', 'h.no_jurnal', 'h.tanggal', 'h.keterangan', 'h.total_debit', 'h.total_kredit', 'h.status', 'h.alasan_batal', 'u.name as pembuat');
         if (in_array($this->filterStatus, ['D', 'P', 'B'], true)) {
@@ -105,7 +112,7 @@ new class extends Component {
     public function buka(int $jurnalId): void
     {
         try {
-            $data = (new JurnalUmum())->ambil($jurnalId);
+            $data = (new JurnalUmum($this->entitas))->ambil($jurnalId);
         } catch (\Throwable $exception) {
             $this->dispatch('toast', type: 'error', message: $exception->getMessage());
             return;
@@ -194,12 +201,12 @@ new class extends Component {
             $barisList[] = ['akun_id' => $baris['akun_id'], 'debit' => $debit, 'kredit' => $kredit, 'keterangan' => $baris['keterangan']];
         }
         try {
-            $jurnalUmum = new JurnalUmum();
+            $jurnalUmum = new JurnalUmum($this->entitas);
             $this->jurnalId = $jurnalUmum->simpanDraft($this->jurnalId, $tanggal->format('Y-m-d'), $this->formKeterangan, $barisList, auth()->id());
             if ($langsungPosting) {
                 $jurnalUmum->posting($this->jurnalId, auth()->id());
             }
-            $nomor = DB::table('sikeutxn_jurnal_hdrs')->where('jurnal_id', $this->jurnalId)->value('no_jurnal');
+            $nomor = DB::table('sikeutxn_jurnal_hdrs')->where('entitas', $this->entitas)->where('jurnal_id', $this->jurnalId)->value('no_jurnal');
             $this->dispatch('toast', type: 'success', message: $langsungPosting ? "Jurnal {$nomor} diposting." : "Draft {$nomor} disimpan.");
             $this->periode = JurnalUmum::periodeDariTanggal($tanggal->format('Y-m-d'));
             $this->dispatch('jurnal-umum.disimpan');
@@ -224,7 +231,7 @@ new class extends Component {
     {
         abort_unless(auth()->user()?->can('jurnal.posting'), 403);
         try {
-            (new JurnalUmum())->posting($jurnalId, auth()->id());
+            (new JurnalUmum($this->entitas))->posting($jurnalId, auth()->id());
             $this->dispatch('toast', type: 'success', message: 'Jurnal diposting.');
         } catch (\Throwable $exception) {
             $this->dispatch('toast', type: 'error', message: $exception->getMessage());
@@ -236,7 +243,7 @@ new class extends Component {
     {
         abort_unless(auth()->user()?->can('jurnal.entri'), 403);
         try {
-            (new JurnalUmum())->hapusDraft($jurnalId);
+            (new JurnalUmum($this->entitas))->hapusDraft($jurnalId);
             $this->dispatch('toast', type: 'success', message: 'Draft dihapus.');
         } catch (\Throwable $exception) {
             $this->dispatch('toast', type: 'error', message: $exception->getMessage());
@@ -257,7 +264,7 @@ new class extends Component {
     {
         abort_unless(auth()->user()?->can('jurnal.posting'), 403);
         try {
-            (new JurnalUmum())->batal((int) $this->jurnalBatalId, $this->alasanBatal, auth()->id());
+            (new JurnalUmum($this->entitas))->batal((int) $this->jurnalBatalId, $this->alasanBatal, auth()->id());
             $this->dispatch('toast', type: 'success', message: 'Jurnal dibatalkan.');
             $this->reset(['jurnalBatalId', 'alasanBatal']);
             $this->dispatch('close-modal', name: 'batal-jurnal-umum');
@@ -274,6 +281,8 @@ new class extends Component {
     <x-page-title
         title="Jurnal Umum"
         subtitle="Jurnal penyesuaian & koreksi manual — draft dibuat staf, diposting pemegang hak posting, wajib seimbang" />
+
+    <x-pilih-entitas :entitas="$entitas" />
 
     <div class="w-full h-[calc(100vh-5rem)] flex flex-col bg-surface-soft dark:bg-gray-900">
         <div class="flex flex-col flex-1 min-h-0 px-6 pt-2 pb-6">

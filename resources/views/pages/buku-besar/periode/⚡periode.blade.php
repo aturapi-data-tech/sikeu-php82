@@ -1,6 +1,8 @@
 <?php
 
 use Livewire\Component;
+use Livewire\Attributes\Locked;
+use App\Support\Entitas;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Url;
 use Illuminate\Support\Facades\DB;
@@ -10,7 +12,8 @@ use App\Support\SaldoAwal;
 use App\Support\SnapshotJurnal;
 
 /**
- * TARIK DATA SIRUS — tahun buku, 12 periode, tarik jurnal SIRUS (snapshot), sahkan versi + posting ke buku besar, kunci.
+ * TARIK DATA SUMBER — tahun buku, 12 periode, tarik jurnal sumber (snapshot), sahkan versi + posting ke buku besar, kunci.
+ * PER ENTITAS (x-pilih-entitas): RS menarik dari SIRUS, KLINIK dari SIKLIK; buku, periode & kunci tiap entitas terpisah.
  * Satu-satunya layar penarikan data SIRUS (halaman Snapshot Jurnal lama sudah digabung ke sini).
  * Tahun diketik bebas (mis. 2025) supaya tahun lama bisa diproses mundur. "Tarik & Sahkan Setahun" = antrean: tiap bulan yang
  * belum diposting (sampai bulan berjalan) diambil snapshotnya dari SIRUS lalu disahkan & diposting otomatis; digerakkan
@@ -18,6 +21,10 @@ use App\Support\SnapshotJurnal;
  * Hak: lihat = buku-besar.periode.lihat (menu), ambil = snapshot.ambil, posting = jurnal.posting, buka tahun & kunci = periode.kunci.
  */
 new class extends Component {
+    /** Entitas pembukuan halaman ini (RS / KLINIK) — disalin dari sesi saat mount, dikunci supaya aksi tak berbelok. */
+    #[Locked]
+    public string $entitas = '';
+
     #[Url(as: 'tahun', except: '')]
     public string $tahun = '';
 
@@ -40,8 +47,9 @@ new class extends Component {
 
     public function mount(): void
     {
+        $this->entitas = Entitas::aktif();
         if (!$this->tahunSah()) {
-            $this->tahun = (string) (DB::table('sikeumst_tahun_bukus')->max('tahun') ?? now()->format('Y'));
+            $this->tahun = (string) (DB::table('sikeumst_tahun_bukus')->where('entitas', $this->entitas)->max('tahun') ?? now()->format('Y'));
         }
         $this->lanjutkanYangTertinggal();
     }
@@ -73,7 +81,7 @@ new class extends Component {
         if ($this->snapIdProses !== null || !$this->tahunSah() || !auth()->user()?->can('snapshot.ambil')) {
             return;
         }
-        $tertinggal = DB::table('sikeutxn_snap_hdrs')->where('periode', 'like', $this->tahun . '%')
+        $tertinggal = DB::table('sikeutxn_snap_hdrs')->where('entitas', $this->entitas)->where('periode', 'like', $this->tahun . '%')
             ->where('status', SnapshotJurnal::STATUS_PROSES)->orderBy('periode')->first(['snap_id', 'periode']);
         if ($tertinggal) {
             $this->snapIdProses = (int) $tertinggal->snap_id;
@@ -81,23 +89,30 @@ new class extends Component {
         }
     }
 
+    /** Nama sistem sumber entitas ini untuk teks layar: SIRUS / SIKLIK. */
+    #[Computed]
+    public function labelSumber(): string
+    {
+        return Entitas::labelSumber($this->entitas);
+    }
+
     #[Computed]
     public function tahunAda(): bool
     {
-        return $this->tahunSah() && DB::table('sikeumst_tahun_bukus')->where('tahun', (int) $this->tahun)->exists();
+        return $this->tahunSah() && DB::table('sikeumst_tahun_bukus')->where('entitas', $this->entitas)->where('tahun', (int) $this->tahun)->exists();
     }
 
     #[Computed]
     public function periodeList(): array
     {
-        return $this->tahunSah() ? (new BukuBesar())->periodeList((int) $this->tahun) : [];
+        return $this->tahunSah() ? (new BukuBesar($this->entitas))->periodeList((int) $this->tahun) : [];
     }
 
     /** Tahun sebelum tahun pertama SIKEU: hanya tarik & bandingkan (tidak dibukukan). */
     #[Computed]
     public function sebelumTahunMulai(): bool
     {
-        return $this->tahunSah() && (int) $this->tahun < SaldoAwal::tahunMulai();
+        return $this->tahunSah() && (int) $this->tahun < SaldoAwal::tahunMulai($this->entitas);
     }
 
     /** Bulan yang akan diproses "Proses Setahun": Buka, belum diposting, tidak di masa depan. */
@@ -115,7 +130,7 @@ new class extends Component {
     #[Computed]
     public function giliranKunci(): array
     {
-        return BukuBesar::giliranKunci();
+        return BukuBesar::giliranKunci($this->entitas);
     }
 
     /** Bulan yang boleh dikunci sekarang = giliran kunci, bila tahunnya sudah dibuka. */
@@ -133,7 +148,7 @@ new class extends Component {
             return 'Kunci berurutan per tahun — tahun ' . substr($this->giliranKunci['periode'], 0, 4) . ' belum dibuka; buka, proses, lalu kunci mulai '
                 . SnapshotJurnal::labelPeriode($this->giliranKunci['periode']) . '.';
         }
-        $sudahDiposting = DB::table('sikeumst_periodes')->where('periode', $this->periodeBolehKunci)->whereNotNull('snap_id_sah')->exists();
+        $sudahDiposting = DB::table('sikeumst_periodes')->where('entitas', $this->entitas)->where('periode', $this->periodeBolehKunci)->whereNotNull('snap_id_sah')->exists();
         $label = SnapshotJurnal::labelPeriode($this->periodeBolehKunci);
 
         return $sudahDiposting
@@ -145,7 +160,7 @@ new class extends Component {
     #[Computed]
     public function periodeBolehBukaKunci(): ?string
     {
-        $periode = DB::table('sikeumst_periodes')->where('status', BukuBesar::STATUS_KUNCI)->max('periode');
+        $periode = DB::table('sikeumst_periodes')->where('entitas', $this->entitas)->where('status', BukuBesar::STATUS_KUNCI)->max('periode');
 
         return $periode !== null ? (string) $periode : null;
     }
@@ -166,7 +181,7 @@ new class extends Component {
     {
         abort_unless(auth()->user()?->can('snapshot.ambil'), 403);
         if ($this->snapIdProses !== null) {
-            $this->dispatch('toast', type: 'error', message: 'Masih ada penarikan data SIRUS yang berjalan — tunggu selesai.');
+            $this->dispatch('toast', type: 'error', message: 'Masih ada penarikan data ' . $this->labelSumber . ' yang berjalan — tunggu selesai.');
             return;
         }
         if (!str_starts_with($periode, $this->tahun) || $periode > now()->format('Ym')) {
@@ -174,7 +189,7 @@ new class extends Component {
             return;
         }
         try {
-            $this->snapIdProses = (new SnapshotJurnal())->mulai($periode, auth()->id());
+            $this->snapIdProses = (new SnapshotJurnal())->mulai($this->entitas, $periode, auth()->id());
             $this->periodeProses = $periode;
         } catch (\Throwable $exception) {
             $this->dispatch('toast', type: 'error', message: 'Gagal memulai: ' . $exception->getMessage());
@@ -186,7 +201,7 @@ new class extends Component {
     {
         abort_unless(auth()->user()?->can('snapshot.ambil') && auth()->user()?->can('jurnal.posting'), 403);
         if ($this->snapIdProses !== null) {
-            $this->dispatch('toast', type: 'error', message: 'Masih ada penarikan data SIRUS yang berjalan — tunggu selesai.');
+            $this->dispatch('toast', type: 'error', message: 'Masih ada penarikan data ' . $this->labelSumber . ' yang berjalan — tunggu selesai.');
             return;
         }
         $this->antrean = $this->periodeBelumDiposting;
@@ -213,7 +228,7 @@ new class extends Component {
                 continue;
             }
             try {
-                $this->snapIdProses = (new SnapshotJurnal())->mulai($periode, auth()->id());
+                $this->snapIdProses = (new SnapshotJurnal())->mulai($this->entitas, $periode, auth()->id());
                 $this->periodeProses = $periode;
             } catch (\Throwable $exception) {
                 $this->hentikanAntrean('Gagal memulai ' . SnapshotJurnal::labelPeriode($periode) . ': ' . $exception->getMessage());
@@ -229,7 +244,7 @@ new class extends Component {
     private function postingAntrean(string $periode, int $snapId): bool
     {
         try {
-            $hasil = (new BukuBesar())->sahkanDanPosting($snapId, auth()->id());
+            $hasil = (new BukuBesar($this->entitas))->sahkanDanPosting($snapId, auth()->id());
             $this->hasilAntrean[] = ['periode' => $periode, 'jurnal' => $hasil['jurnal'], 'debit' => $hasil['debit']];
 
             return true;
@@ -266,14 +281,14 @@ new class extends Component {
                 }
             } else {
                 $terkunci = collect($this->periodeList)->firstWhere('periode', $periode)['status'] ?? BukuBesar::STATUS_BUKA;
-                $this->dispatch('toast', type: 'success', message: 'Data SIRUS ' . SnapshotJurnal::labelPeriode($periode) . ' selesai ditarik — '
+                $this->dispatch('toast', type: 'success', message: 'Data ' . $this->labelSumber . ' ' . SnapshotJurnal::labelPeriode($periode) . ' selesai ditarik — '
                     . ($terkunci !== BukuBesar::STATUS_BUKA ? 'periode terkunci, buku tidak berubah; lihat keterangan sama/berbeda di kolom Versi Disahkan.' : 'silakan Sahkan & Posting.'));
             }
         }
         if ($kemajuan['status'] === SnapshotJurnal::STATUS_GAGAL) {
             $this->snapIdProses = null;
             $this->periodeProses = '';
-            $pesan = 'Penarikan data SIRUS ' . SnapshotJurnal::labelPeriode($periode) . ' gagal: ' . ($kemajuan['pesan'] ?? 'galat tak dikenal');
+            $pesan = 'Penarikan data ' . $this->labelSumber . ' ' . SnapshotJurnal::labelPeriode($periode) . ' gagal: ' . ($kemajuan['pesan'] ?? 'galat tak dikenal');
             if ($this->modeAntrean) {
                 $this->hentikanAntrean($pesan);
             } else {
@@ -287,7 +302,7 @@ new class extends Component {
     {
         abort_unless(auth()->user()?->can('periode.kunci'), 403);
         try {
-            (new BukuBesar())->bukaTahun((int) $this->tahun, auth()->id());
+            (new BukuBesar($this->entitas))->bukaTahun((int) $this->tahun, auth()->id());
             $this->dispatch('toast', type: 'success', message: "Tahun buku {$this->tahun} dibuka (12 periode).");
         } catch (\Throwable $exception) {
             $this->dispatch('toast', type: 'error', message: $exception->getMessage());
@@ -301,7 +316,7 @@ new class extends Component {
         abort_unless(auth()->user()?->can('jurnal.posting'), 403);
         $baris = collect($this->periodeList)->firstWhere('periode', $periode);
         if (!$baris || $baris['versi_list'] === []) {
-            $this->dispatch('toast', type: 'error', message: 'Data SIRUS bulan ini belum ditarik — klik Tarik dari SIRUS dulu.');
+            $this->dispatch('toast', type: 'error', message: 'Data ' . $this->labelSumber . ' bulan ini belum ditarik — klik Tarik dari ' . $this->labelSumber . ' dulu.');
             return;
         }
         $this->periodePosting = $periode;
@@ -312,14 +327,14 @@ new class extends Component {
     #[Computed]
     public function akunBelumSiap(): array
     {
-        return $this->snapIdPilih ? (new BukuBesar())->akunBelumSiap($this->snapIdPilih) : [];
+        return $this->snapIdPilih ? (new BukuBesar($this->entitas))->akunBelumSiap($this->snapIdPilih) : [];
     }
 
     /** Akun SIRUS yang diabaikan (Peta Akun SIRUS › Masuk pembukuan = tidak) beserta nilainya di versi terpilih. */
     #[Computed]
     public function akunDiabaikan(): array
     {
-        return $this->snapIdPilih ? (new BukuBesar())->akunDiabaikan($this->snapIdPilih) : [];
+        return $this->snapIdPilih ? (new BukuBesar($this->entitas))->akunDiabaikan($this->snapIdPilih) : [];
     }
 
     public function sahkanPosting(): void
@@ -329,7 +344,7 @@ new class extends Component {
             return;
         }
         try {
-            $hasil = (new BukuBesar())->sahkanDanPosting($this->snapIdPilih, auth()->id());
+            $hasil = (new BukuBesar($this->entitas))->sahkanDanPosting($this->snapIdPilih, auth()->id());
             $this->dispatch('toast', type: 'success', message: "Diposting: {$hasil['jurnal']} jurnal, {$hasil['baris']} baris, D = K Rp " . Format::uang($hasil['debit'])
                 . ($hasil['dibatalkan'] > 0 ? " ({$hasil['dibatalkan']} jurnal posting lama dibatalkan)" : '')
                 . ($hasil['diabaikan']['debit'] > 0 ? '; tidak dibukukan (akun diabaikan) Rp ' . Format::uang($hasil['diabaikan']['debit']) . '.' : '.'));
@@ -352,7 +367,7 @@ new class extends Component {
     {
         abort_unless(auth()->user()?->can('periode.kunci'), 403);
         try {
-            (new BukuBesar())->kunci($periode, auth()->id());
+            (new BukuBesar($this->entitas))->kunci($periode, auth()->id());
             $this->dispatch('toast', type: 'success', message: 'Periode ' . SnapshotJurnal::labelPeriode($periode) . ' dikunci.');
         } catch (\Throwable $exception) {
             $this->dispatch('toast', type: 'error', message: $exception->getMessage());
@@ -373,7 +388,7 @@ new class extends Component {
     {
         abort_unless(auth()->user()?->can('periode.kunci'), 403);
         try {
-            (new BukuBesar())->bukaKunci($this->periodeBuka, $this->alasanBuka, auth()->id());
+            (new BukuBesar($this->entitas))->bukaKunci($this->periodeBuka, $this->alasanBuka, auth()->id());
             $this->dispatch('toast', type: 'success', message: 'Periode ' . SnapshotJurnal::labelPeriode($this->periodeBuka) . ' dibuka kembali.');
             $this->tutupBukaKunci();
         } catch (\Throwable $exception) {
@@ -394,8 +409,10 @@ new class extends Component {
 <div>
 
     <x-page-title
-        title="Tarik Data SIRUS"
-        subtitle="Tarik jurnal SIRUS per bulan atau setahun sekaligus, sahkan ke buku besar, lalu kunci periode yang sudah diperiksa" />
+        title="Tarik Data {{ $this->labelSumber }}"
+        subtitle="Tarik jurnal {{ $this->labelSumber }} per bulan atau setahun sekaligus, sahkan ke buku besar, lalu kunci periode yang sudah diperiksa" />
+
+    <x-pilih-entitas :entitas="$entitas" />
 
     <div class="w-full min-h-[calc(100vh-5rem)] bg-surface-soft dark:bg-gray-900">
         <div class="px-6 pt-2 pb-6 space-y-4">
@@ -421,14 +438,14 @@ new class extends Component {
                         @if (auth()->user()?->can('snapshot.ambil') && auth()->user()?->can('jurnal.posting'))
                             <x-confirm-button variant="primary" action="prosesSetahun()"
                                 title="Tarik & Sahkan {{ count($this->periodeBelumDiposting) }} Bulan Tahun {{ $tahun }}"
-                                message="Untuk {{ count($this->periodeBelumDiposting) }} bulan yang belum diposting ({{ SnapshotJurnal::labelPeriode($this->periodeBelumDiposting[0]) }} s/d {{ SnapshotJurnal::labelPeriode(collect($this->periodeBelumDiposting)->last()) }}): tarik jurnal dari SIRUS (kira-kira 40-70 detik per bulan; hasil tarikan yang sudah ada dipakai), lalu sahkan & posting otomatis. Biarkan halaman terbuka sampai selesai. Periode TIDAK dikunci otomatis.">
+                                message="Untuk {{ count($this->periodeBelumDiposting) }} bulan yang belum diposting ({{ SnapshotJurnal::labelPeriode($this->periodeBelumDiposting[0]) }} s/d {{ SnapshotJurnal::labelPeriode(collect($this->periodeBelumDiposting)->last()) }}): tarik jurnal dari {{ $this->labelSumber }} (kira-kira 40-70 detik per bulan; hasil tarikan yang sudah ada dipakai), lalu sahkan & posting otomatis. Biarkan halaman terbuka sampai selesai. Periode TIDAK dikunci otomatis.">
                                 <x-ikon nama="proses" /> Tarik & Sahkan Setahun ({{ count($this->periodeBelumDiposting) }} bulan)
                             </x-confirm-button>
                         @endif
                     @endif
                 </div>
                 <p class="text-xs text-muted dark:text-gray-400" role="status">
-                    Tahun pertama SIKEU: <a href="{{ route('buku-besar.pengaturan') }}" wire:navigate class="font-semibold underline text-ink dark:text-gray-200">{{ SaldoAwal::tahunMulai() }}</a>
+                    Tahun pertama SIKEU: <a href="{{ route('buku-besar.pengaturan') }}" wire:navigate class="font-semibold underline text-ink dark:text-gray-200">{{ SaldoAwal::tahunMulai($this->entitas) }}</a>
                     · Kunci berikutnya: <b class="text-ink dark:text-gray-200">{{ SnapshotJurnal::labelPeriode($this->giliranKunci['periode']) }}</b>
                     @if (!$this->giliranKunci['ada'])
                         <span class="text-fg-warning">(tahun {{ substr($this->giliranKunci['periode'], 0, 4) }} belum dibuka)</span>
@@ -438,13 +455,13 @@ new class extends Component {
                 <details class="px-4 py-2 text-xs rounded-lg bg-info-tint text-info-deep dark:bg-blue-900/30 dark:text-blue-200 lg:max-w-2xl group">
                     <summary class="flex items-center gap-2 font-medium cursor-pointer select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-green rounded">
                         <x-ikon nama="bantuan" ukuran="w-3.5 h-3.5" />
-                        <span>Cara pakai: <b>Tarik dari SIRUS</b> → <b>Sahkan &amp; Posting</b> → <b>Neraca Saldo</b> → <b>Kunci</b></span>
+                        <span>Cara pakai: <b>Tarik dari {{ $this->labelSumber }}</b> → <b>Sahkan &amp; Posting</b> → <b>Neraca Saldo</b> → <b>Kunci</b></span>
                         <x-ikon nama="berikutnya" ukuran="w-3.5 h-3.5" class="ml-auto transition-transform group-open:rotate-90 motion-reduce:transition-none" />
                     </summary>
                     <ul class="pl-5 mt-2 space-y-1 list-disc">
                         <li>Ikuti tombol <b>hijau</b> = langkah berikutnya di baris itu. Abu = aksi rutin, garis = hanya melihat, kuning = perlu alasan.</li>
                         <li><b>Kunci berurutan</b> dari bulan terlama (atas ke bawah); <b>Buka Kunci</b> dari bulan terkunci terbaru (bawah ke atas). Tombol yang belum gilirannya tampil pudar dengan alasannya.</li>
-                        <li><b>Tarik ulang</b> kapan saja bila data SIRUS berubah — hasil tarikan lama tetap disimpan. Kolom Versi Disahkan menandai tarikan terbaru <i>sama</i> / <i>berbeda</i>.</li>
+                        <li><b>Tarik ulang</b> kapan saja bila data {{ $this->labelSumber }} berubah — hasil tarikan lama tetap disimpan. Kolom Versi Disahkan menandai tarikan terbaru <i>sama</i> / <i>berbeda</i>.</li>
                         <li>Selama periode Buka, versi lain boleh disahkan (<b>Ganti Versi</b>; posting lama dibatalkan, tetap tersimpan).</li>
                         <li>Bulan terkunci tetap bisa Tarik ulang untuk dicek (buku tidak berubah); bila berbeda, koreksi lewat <b>Jurnal Umum</b> di bulan yang masih Buka.</li>
                         <li>Ketik tahun (mis. 2025) untuk menarik data tahun lama.</li>
@@ -470,7 +487,7 @@ new class extends Component {
                         <div>
                             <p class="text-sm font-semibold text-blue-900 dark:text-blue-100">
                                 @if ($snapIdProses !== null)
-                                    Menarik data SIRUS {{ SnapshotJurnal::labelPeriode($periodeProses) }} — {{ (int) ($kemajuan['cabang_selesai'] ?? 0) }} dari {{ $jumlahCabang }} cabang jurnal ({{ $persen }}%)
+                                    Menarik data {{ $this->labelSumber }} {{ SnapshotJurnal::labelPeriode($periodeProses) }} — {{ (int) ($kemajuan['cabang_selesai'] ?? 0) }} dari {{ $jumlahCabang }} cabang jurnal ({{ $persen }}%)
                                 @else
                                     Memposting...
                                 @endif
@@ -486,7 +503,7 @@ new class extends Component {
                         @endif
                     </div>
                     @if ($snapIdProses !== null)
-                        <div class="mt-2"><progress value="{{ $persen }}" max="100" aria-label="Kemajuan penarikan data SIRUS" class="block w-full h-2 overflow-hidden rounded-full appearance-none [&::-webkit-progress-bar]:bg-white [&::-webkit-progress-bar]:rounded-full [&::-webkit-progress-value]:bg-blue-600 [&::-webkit-progress-value]:rounded-full [&::-webkit-progress-value]:transition-all motion-reduce:[&::-webkit-progress-value]:transition-none [&::-moz-progress-bar]:bg-blue-600 [&::-moz-progress-bar]:rounded-full bg-white dark:bg-gray-800 dark:[&::-webkit-progress-bar]:bg-gray-800">{{ $persen }}%</progress></div>
+                        <div class="mt-2"><progress value="{{ $persen }}" max="100" aria-label="Kemajuan penarikan data {{ $this->labelSumber }}" class="block w-full h-2 overflow-hidden rounded-full appearance-none [&::-webkit-progress-bar]:bg-white [&::-webkit-progress-bar]:rounded-full [&::-webkit-progress-value]:bg-blue-600 [&::-webkit-progress-value]:rounded-full [&::-webkit-progress-value]:transition-all motion-reduce:[&::-webkit-progress-value]:transition-none [&::-moz-progress-bar]:bg-blue-600 [&::-moz-progress-bar]:rounded-full bg-white dark:bg-gray-800 dark:[&::-webkit-progress-bar]:bg-gray-800">{{ $persen }}%</progress></div>
                     @endif
                     <p class="mt-2 text-xs text-blue-800 dark:text-blue-200">Biarkan halaman terbuka. Bila tertutup, buka lagi halaman ini untuk melanjutkan penarikan.</p>
                 </div>
@@ -516,8 +533,8 @@ new class extends Component {
                 @if ($this->sebelumTahunMulai)
                     <div role="status" class="flex gap-2 px-4 py-3 mb-3 text-sm rounded-lg bg-info-tint text-info-deep dark:bg-blue-900/30 dark:text-blue-200">
                         <x-ikon nama="bantuan" ukuran="w-4 h-4" class="mt-0.5 shrink-0" />
-                        <p>Tahun {{ $tahun }} sebelum tahun pertama SIKEU ({{ SaldoAwal::tahunMulai() }}) — <b>hanya untuk dicek</b>: boleh Tarik dari SIRUS &amp; Bandingkan Versi, tetapi tidak disahkan / dibukukan,
-                            karena saldonya sudah tercakup di <a href="{{ route('buku-besar.saldo-awal') }}" wire:navigate class="font-semibold underline">Saldo Awal {{ SaldoAwal::tahunMulai() }}</a>.</p>
+                        <p>Tahun {{ $tahun }} sebelum tahun pertama SIKEU ({{ SaldoAwal::tahunMulai($this->entitas) }}) — <b>hanya untuk dicek</b>: boleh Tarik dari {{ $this->labelSumber }} &amp; Bandingkan Versi, tetapi tidak disahkan / dibukukan,
+                            karena saldonya sudah tercakup di <a href="{{ route('buku-besar.saldo-awal') }}" wire:navigate class="font-semibold underline">Saldo Awal {{ SaldoAwal::tahunMulai($this->entitas) }}</a>.</p>
                     </div>
                 @endif
                 <div class="overflow-x-auto bg-canvas border border-hairline shadow-sm rounded-2xl dark:border-gray-700 dark:bg-gray-900">
@@ -553,7 +570,7 @@ new class extends Component {
                                                 <div class="text-xs text-muted dark:text-gray-400">{{ $row['jurnal_sirus']->jumlah }} jurnal · {{ Format::waktu($row['jurnal_sirus']->terakhir) }}</div>
                                             @endif
                                             @if ($row['status_versi_baru'] === 'sama')
-                                                <div class="mt-1 text-xs font-medium text-fg-success-strong">Tarikan terbaru (versi {{ $row['versi_terbaru'] }}) sama — SIRUS tidak berubah</div>
+                                                <div class="mt-1 text-xs font-medium text-fg-success-strong">Tarikan terbaru (versi {{ $row['versi_terbaru'] }}) sama — {{ $this->labelSumber }} tidak berubah</div>
                                             @elseif ($row['status_versi_baru'] === 'beda')
                                                 <a href="{{ route('cutoff.banding-versi', ['periode' => $row['periode'], 'lama' => $row['snap_id_sah'], 'baru' => $row['snap_id_terbaru']]) }}" wire:navigate
                                                     class="inline-flex items-center gap-1 px-2 py-0.5 mt-1 text-xs font-medium rounded bg-warning-soft text-fg-warning hover:underline">
@@ -593,7 +610,7 @@ new class extends Component {
                                             @if ($row['periode'] <= now()->format('Ym') && $bebas && ($row['status'] === 'B' || count($row['versi_list']) > 0))
                                                 @can('snapshot.ambil')
                                                     <x-secondary-button type="button" kecil wire:click="ambilSnapshot('{{ $row['periode'] }}')">
-                                                        <x-ikon nama="muat-ulang" /> {{ count($row['versi_list']) > 0 ? 'Tarik ulang' : 'Tarik dari SIRUS' }}
+                                                        <x-ikon nama="muat-ulang" /> {{ count($row['versi_list']) > 0 ? 'Tarik ulang' : 'Tarik dari ' . $this->labelSumber }}
                                                     </x-secondary-button>
                                                 @endcan
                                             @endif
@@ -670,7 +687,7 @@ new class extends Component {
         <div class="flex flex-col h-full">
             <x-modul-dokumen.header judul="Sahkan & Posting {{ $periodePosting ? SnapshotJurnal::labelPeriode($periodePosting) : '' }}"
                 ikon="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" tutupAlpine="$wire.tutupPosting()">
-                Versi yang disahkan diposting ke buku besar; posting SIRUS sebelumnya untuk periode ini dibatalkan.
+                Versi yang disahkan diposting ke buku besar; posting {{ $this->labelSumber }} sebelumnya untuk periode ini dibatalkan.
             </x-modul-dokumen.header>
 
             <div class="flex-1 px-4 py-4 space-y-4 bg-surface-soft dark:bg-gray-950/20">
@@ -712,24 +729,24 @@ new class extends Component {
 
                     <x-border-form title="Pemeriksaan Peta Akun">
                         @if ($this->akunBelumSiap === [])
-                            <p class="text-sm text-fg-success-strong" role="status">Semua akun SIRUS di versi ini sudah dipetakan ke akun Detail aktif.</p>
+                            <p class="text-sm text-fg-success-strong" role="status">Semua akun {{ $this->labelSumber }} di versi ini sudah dipetakan ke akun Detail aktif.</p>
                         @else
                             <p class="text-sm text-fg-danger-strong" role="alert">
-                                {{ count($this->akunBelumSiap) }} akun SIRUS belum siap: {{ implode(', ', array_slice($this->akunBelumSiap, 0, 15)) }}{{ count($this->akunBelumSiap) > 15 ? ', ...' : '' }}.
-                                Lengkapi di <a href="{{ route('master.peta-akun', ['status' => 'MASALAH']) }}" wire:navigate class="underline">Peta Akun SIRUS</a>.
+                                {{ count($this->akunBelumSiap) }} akun {{ $this->labelSumber }} belum siap: {{ implode(', ', array_slice($this->akunBelumSiap, 0, 15)) }}{{ count($this->akunBelumSiap) > 15 ? ', ...' : '' }}.
+                                Lengkapi di <a href="{{ route('master.peta-akun', ['status' => 'MASALAH']) }}" wire:navigate class="underline">Peta Akun {{ $this->labelSumber }}</a>.
                             </p>
                         @endif
                         @if ($this->akunDiabaikan !== [])
                             <div class="flex gap-2 px-3 py-2 mt-3 text-sm rounded-lg bg-info-tint text-info-deep dark:bg-blue-900/30 dark:text-blue-200">
                                 <x-ikon nama="bantuan" ukuran="w-4 h-4" class="mt-0.5 shrink-0" />
                                 <div>
-                                    <p>{{ count($this->akunDiabaikan) }} akun SIRUS <b>diabaikan</b> — transaksinya (kedua sisi) tidak dibukukan dan harus dicatat sendiri di SIKEU:</p>
+                                    <p>{{ count($this->akunDiabaikan) }} akun {{ $this->labelSumber }} <b>diabaikan</b> — transaksinya (kedua sisi) tidak dibukukan dan harus dicatat sendiri di SIKEU:</p>
                                     <ul class="pl-5 mt-1 list-disc">
                                         @foreach ($this->akunDiabaikan as $akun)
                                             <li wire:key="abaikan-{{ $akun['acc'] }}"><span class="font-mono text-xs">{{ $akun['acc'] }}</span> {{ $akun['nama'] }} — D Rp {{ Format::uang($akun['debit']) }} / K Rp {{ Format::uang($akun['kredit']) }}</li>
                                         @endforeach
                                     </ul>
-                                    <a href="{{ route('master.peta-akun', ['status' => 'DIABAIKAN']) }}" wire:navigate class="underline">Atur di Peta Akun SIRUS</a>
+                                    <a href="{{ route('master.peta-akun', ['status' => 'DIABAIKAN']) }}" wire:navigate class="underline">Atur di Peta Akun {{ $this->labelSumber }}</a>
                                 </div>
                             </div>
                         @endif

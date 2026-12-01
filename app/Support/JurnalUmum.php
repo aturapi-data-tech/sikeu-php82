@@ -16,12 +16,25 @@ use RuntimeException;
  *
  * Nomor: JU-YYYYMM-NNNN per periode. Baris: satu sisi saja (debit ATAU kredit) — aturan CHECK di DDL.
  * Jurnal dua baris mengisi akun_lawan_id masing-masing (dasar arus kas metode langsung).
+ * PER ENTITAS: instance = satu entitas (RS / KLINIK); nomor JU unik per entitas; jurnal entitas lain tak tersentuh.
  */
 class JurnalUmum
 {
     public const SUMBER = 'MANUAL';
 
     public const MAKS_BARIS = 200;
+
+    private string $entitas;
+
+    public function __construct(?string $entitas = null)
+    {
+        $this->entitas = Entitas::wajib($entitas ?? Entitas::aktif());
+    }
+
+    private function jurnalHdrs()
+    {
+        return DB::table('sikeutxn_jurnal_hdrs')->where('entitas', $this->entitas);
+    }
 
     public static function periodeDariTanggal(string $tanggal): string
     {
@@ -30,8 +43,8 @@ class JurnalUmum
 
     private function wajibPeriodeBuka(string $periode): void
     {
-        BukuBesar::wajibMulaiTahunPertama($periode);
-        $periodeRow = DB::table('sikeumst_periodes')->where('periode', $periode)->first();
+        BukuBesar::wajibMulaiTahunPertama($periode, $this->entitas);
+        $periodeRow = DB::table('sikeumst_periodes')->where('entitas', $this->entitas)->where('periode', $periode)->first();
         if (!$periodeRow) {
             throw new RuntimeException('Periode ' . SnapshotJurnal::labelPeriode($periode) . ' belum dibuka — buka tahun bukunya di Tarik Data SIRUS.');
         }
@@ -42,7 +55,7 @@ class JurnalUmum
 
     private function jurnal(int $jurnalId): object
     {
-        $jurnal = DB::table('sikeutxn_jurnal_hdrs')->where('jurnal_id', $jurnalId)->where('sumber', self::SUMBER)->first();
+        $jurnal = $this->jurnalHdrs()->where('jurnal_id', $jurnalId)->where('sumber', self::SUMBER)->first();
         if (!$jurnal) {
             throw new RuntimeException('Jurnal umum tidak ditemukan.');
         }
@@ -121,7 +134,7 @@ class JurnalUmum
             }
             if ($jurnalId === null) {
                 $jurnalId = (int) DB::table('sikeutxn_jurnal_hdrs')->insertGetId([
-                    'no_jurnal' => $this->nomorBaru($periode), 'periode' => $periode, 'tanggal' => $tanggal,
+                    'entitas' => $this->entitas, 'no_jurnal' => $this->nomorBaru($periode), 'periode' => $periode, 'tanggal' => $tanggal,
                     'sumber' => self::SUMBER, 'keterangan' => mb_substr($keterangan, 0, 500), 'status' => 'D',
                     'dibuat_oleh' => $userId, 'created_at' => $sekarang,
                 ], 'jurnal_id');
@@ -149,7 +162,7 @@ class JurnalUmum
     private function nomorBaru(string $periode): string
     {
         $awalan = "JU-{$periode}-";
-        $terakhir = DB::table('sikeutxn_jurnal_hdrs')->where('no_jurnal', 'like', $awalan . '%')->pluck('no_jurnal')
+        $terakhir = $this->jurnalHdrs()->where('no_jurnal', 'like', $awalan . '%')->pluck('no_jurnal')
             ->map(fn ($nomor) => (int) substr((string) $nomor, strlen($awalan)))->max() ?? 0;
 
         return $awalan . str_pad((string) ($terakhir + 1), 4, '0', STR_PAD_LEFT);
@@ -158,7 +171,7 @@ class JurnalUmum
     public function posting(int $jurnalId, ?int $userId): void
     {
         DB::transaction(function () use ($jurnalId, $userId) {
-            $jurnal = DB::table('sikeutxn_jurnal_hdrs')->where('jurnal_id', $jurnalId)->where('sumber', self::SUMBER)->lockForUpdate()->first();
+            $jurnal = $this->jurnalHdrs()->where('jurnal_id', $jurnalId)->where('sumber', self::SUMBER)->lockForUpdate()->first();
             if (!$jurnal || $jurnal->status !== 'D') {
                 throw new RuntimeException('Hanya draft yang bisa diposting.');
             }
@@ -187,7 +200,7 @@ class JurnalUmum
             throw new RuntimeException('Alasan batal wajib, minimal ' . BukuBesar::ALASAN_MIN . ' karakter, tanpa simbol khusus.');
         }
         DB::transaction(function () use ($jurnalId, $alasan, $userId) {
-            $jurnal = DB::table('sikeutxn_jurnal_hdrs')->where('jurnal_id', $jurnalId)->where('sumber', self::SUMBER)->lockForUpdate()->first();
+            $jurnal = $this->jurnalHdrs()->where('jurnal_id', $jurnalId)->where('sumber', self::SUMBER)->lockForUpdate()->first();
             if (!$jurnal || $jurnal->status !== 'P') {
                 throw new RuntimeException('Hanya jurnal terposting yang bisa dibatalkan.');
             }
