@@ -52,8 +52,8 @@ class MultiSumberOracleTest extends TestCase
                 'cabang' => [['no' => 1, 'kunci' => 'sk-bayar-rj', 'sumber' => 'RJ', 'label' => 'BAYAR RJ']]]),
             'siklik.test/api/sikeu/jurnal/*' => Http::response(['tahun' => 2099, 'bulan' => 1, 'cabang' => ['no' => 1, 'kunci' => 'sk-bayar-rj', 'sumber' => 'RJ'],
                 'jumlah' => 2, 'baris' => [
-                    ['txn_name' => 'BAYAR RJ TUNAI BUDI', 'txn_acc' => $accKembar, 'txn_acc_k' => '4101', 'shift' => '1', 'txn_date' => '2099-01-05 09:00:00', 'txn_d' => 150000, 'txn_k' => 0],
-                    ['txn_name' => 'BAYAR RJ TUNAI BUDI', 'txn_acc' => '4101', 'txn_acc_k' => $accKembar, 'shift' => '1', 'txn_date' => '2099-01-05 09:00:00', 'txn_d' => 0, 'txn_k' => 150000],
+                    ['txn_name' => 'BAYAR RJ TUNAI BUDI', 'txn_acc' => $accKembar, 'txn_acc_k' => 'UJ4101', 'shift' => '1', 'txn_date' => '2099-01-05 09:00:00', 'txn_d' => 150000, 'txn_k' => 0],
+                    ['txn_name' => 'BAYAR RJ TUNAI BUDI', 'txn_acc' => 'UJ4101', 'txn_acc_k' => $accKembar, 'shift' => '1', 'txn_date' => '2099-01-05 09:00:00', 'txn_d' => 0, 'txn_k' => 150000],
                 ]]),
         ]);
 
@@ -81,7 +81,7 @@ class MultiSumberOracleTest extends TestCase
 
             // 3. periksa peta: kedua akun belum dipetakan di KLINIK walau kodenya ada di peta RS
             $bukuKlinik = new BukuBesar('KLINIK');
-            $this->assertEqualsCanonicalizing([$accKembar, '4101'], $bukuKlinik->akunBelumSiap($snapId));
+            $this->assertEqualsCanonicalizing([$accKembar, 'UJ4101'], $bukuKlinik->akunBelumSiap($snapId));
             $bukuKlinik->bukaTahun(2099, null);
             try {
                 $bukuKlinik->sahkanDanPosting($snapId, null);
@@ -95,7 +95,7 @@ class MultiSumberOracleTest extends TestCase
             $this->assertSame([], $usulan);
 
             // 5. petakan di KLINIK lalu posting
-            foreach ([$accKembar => $akunList[0], '4101' => $akunList[1]] as $acc => $akunId) {
+            foreach ([$accKembar => $akunList[0], 'UJ4101' => $akunList[1]] as $acc => $akunId) {
                 DB::table('sikeumst_peta_akun_sirus')->insert(['entitas' => 'KLINIK', 'acc_id_sirus' => $acc, 'akun_id' => $akunId, 'created_at' => now()]);
             }
             $this->assertSame([], $bukuKlinik->akunBelumSiap($snapId));
