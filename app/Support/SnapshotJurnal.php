@@ -7,10 +7,12 @@ use Illuminate\Support\Facades\DB;
 use RuntimeException;
 
 /**
- * SNAPSHOT JURNAL (cutoff) — jurnal SIRUS satu periode disalin ke SIKEU sebagai VERSI, lalu dibandingkan antar versi.
+ * SNAPSHOT JURNAL (cutoff) — jurnal SUMBER (SIRUS / SIKLIK) satu periode disalin ke SIKEU sebagai VERSI per ENTITAS,
+ * lalu dibandingkan antar versi. Versi bernomor per (entitas, periode); entitas menentukan sumber API
+ * (App\Support\Entitas, App\Support\SumberApi) — snapshot RS hanya dari SIRUS, snapshot KLINIK hanya dari SIKLIK.
  *
- * Alur ambil (dipakai layar "Ambil dari SIRUS" lewat wire:poll, dan perintah `php artisan sikeu:ambil-jurnal`):
- *   1. mulai(periode)        → katalog /cabang dari SIRUS, header versi baru (status P), satu baris per cabang (status B)
+ * Alur ambil (dipakai layar "Tarik Data" lewat wire:poll, dan perintah `php artisan sikeu:ambil-jurnal`):
+ *   1. mulai(entitas, periode) → katalog /cabang sumber entitas itu, header versi baru (status P), satu baris per cabang (status B)
  *   2. prosesBerikut(snapId) → ambil cabang berstatus B berikutnya (GET /jurnal/{tahun}/{bulan}?cabang=N), simpan barisnya,
  *                              tandai cabang S. Diulang sampai habis; aman dipanggil dari dua tab sekaligus (kunci baris).
  *   3. selesai otomatis     → total & checksum header dihitung dari cabang, status S.
@@ -74,25 +76,28 @@ class SnapshotJurnal
      * Mulai snapshot periode. Bila masih ada versi berstatus P untuk periode itu, versi itu yang dilanjutkan
      * (tidak membuat versi ganda). @return int snap_id
      */
-    public function mulai(string $periode, ?int $userId): int
+    public function mulai(string $entitas, string $periode, ?int $userId): int
     {
+        $entitas = Entitas::wajib($entitas);
         if (!self::periodeValid($periode)) {
             throw new RuntimeException('Periode harus YYYYMM.');
         }
-        $sedangProses = DB::table('sikeutxn_snap_hdrs')->where('periode', $periode)->where('status', self::STATUS_PROSES)->value('snap_id');
+        $sedangProses = DB::table('sikeutxn_snap_hdrs')->where('entitas', $entitas)->where('periode', $periode)
+            ->where('status', self::STATUS_PROSES)->value('snap_id');
         if ($sedangProses) {
             return (int) $sedangProses;
         }
 
-        $cabangList = SirusApi::get('cabang')['cabang'] ?? [];
+        $api = SumberApi::untukEntitas($entitas);
+        $cabangList = $api->cabang();
         if ($cabangList === []) {
-            throw new RuntimeException('Katalog cabang jurnal dari SIRUS kosong.');
+            throw new RuntimeException("Katalog cabang jurnal dari {$api->label()} kosong.");
         }
 
-        return DB::transaction(function () use ($periode, $userId, $cabangList) {
-            $versi = (int) DB::table('sikeutxn_snap_hdrs')->where('periode', $periode)->max('versi') + 1;
+        return DB::transaction(function () use ($entitas, $periode, $userId, $cabangList) {
+            $versi = (int) DB::table('sikeutxn_snap_hdrs')->where('entitas', $entitas)->where('periode', $periode)->max('versi') + 1;
             $snapId = (int) DB::table('sikeutxn_snap_hdrs')->insertGetId([
-                'periode' => $periode, 'versi' => $versi, 'status' => self::STATUS_PROSES,
+                'entitas' => $entitas, 'periode' => $periode, 'versi' => $versi, 'status' => self::STATUS_PROSES,
                 'jumlah_cabang' => count($cabangList), 'diambil_oleh' => $userId,
                 'mulai_at' => now(), 'created_at' => now(), 'updated_at' => now(),
             ], 'snap_id');
@@ -126,6 +131,7 @@ class SnapshotJurnal
         $tahun = substr($header->periode, 0, 4);
         $bulan = substr($header->periode, 4, 2);
         $mulai = microtime(true);
+        $api = SumberApi::untukEntitas((string) $header->entitas);
 
         try {
             do {
@@ -135,9 +141,9 @@ class SnapshotJurnal
                     $this->selesaikan($snapId);
                     break;
                 }
-                $data = SirusApi::get("jurnal/{$tahun}/{$bulan}", ['cabang' => $cabang->cabang_no]);
+                $data = $api->get("jurnal/{$tahun}/{$bulan}", ['cabang' => $cabang->cabang_no]);
                 if (($data['cabang']['kunci'] ?? null) !== $cabang->cabang_kunci) {
-                    throw new RuntimeException("Katalog cabang SIRUS berubah selama pengambilan (cabang no {$cabang->cabang_no}). Ambil ulang dari awal.");
+                    throw new RuntimeException("Katalog cabang {$api->label()} berubah selama pengambilan (cabang no {$cabang->cabang_no}). Ambil ulang dari awal.");
                 }
                 $this->simpanCabang($snapId, $cabang->cabang_kunci, $data['baris'] ?? []);
             } while (microtime(true) - $mulai < $batasDetik);
@@ -231,6 +237,10 @@ class SnapshotJurnal
      */
     public function bandingkan(int $snapLama, int $snapBaru): array
     {
+        $entitasList = DB::table('sikeutxn_snap_hdrs')->whereIn('snap_id', [$snapLama, $snapBaru])->distinct()->pluck('entitas');
+        if ($entitasList->count() > 1) {
+            throw new RuntimeException('Dua versi yang dibandingkan berasal dari entitas berbeda.');
+        }
         $cabangBeda = DB::select(
             'SELECT NVL(a.cabang_kunci, b.cabang_kunci) cabang_kunci, NVL(a.cabang_no, b.cabang_no) cabang_no,
                     NVL(a.label_cabang, b.label_cabang) label_cabang,

@@ -1,6 +1,8 @@
 <?php
 
 use Livewire\Component;
+use Livewire\Attributes\Locked;
+use App\Support\Entitas;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Url;
 use Illuminate\Support\Facades\Cache;
@@ -15,6 +17,10 @@ use App\Support\SnapshotJurnal;
  * Logika di App\Support\SnapshotJurnal::bandingkan().
  */
 new class extends Component {
+    /** Entitas pembukuan halaman ini (RS / KLINIK) — disalin dari sesi saat mount, dikunci supaya aksi tak berbelok. */
+    #[Locked]
+    public string $entitas = '';
+
     #[Url]
     public string $periode = '';
 
@@ -29,8 +35,9 @@ new class extends Component {
 
     public function mount(): void
     {
+        $this->entitas = Entitas::aktif();
         if (!SnapshotJurnal::periodeValid($this->periode)) {
-            $this->periode = (string) (DB::table('sikeutxn_snap_hdrs')->where('status', SnapshotJurnal::STATUS_SELESAI)->max('periode') ?? now()->format('Ym'));
+            $this->periode = (string) (DB::table('sikeutxn_snap_hdrs')->where('entitas', $this->entitas)->where('status', SnapshotJurnal::STATUS_SELESAI)->max('periode') ?? now()->format('Ym'));
         }
         $this->pilihVersiBawaan();
     }
@@ -58,14 +65,14 @@ new class extends Component {
     #[Computed]
     public function periodeList(): array
     {
-        return DB::table('sikeutxn_snap_hdrs')->where('status', SnapshotJurnal::STATUS_SELESAI)
+        return DB::table('sikeutxn_snap_hdrs')->where('entitas', $this->entitas)->where('status', SnapshotJurnal::STATUS_SELESAI)
             ->distinct()->orderByDesc('periode')->pluck('periode')->all();
     }
 
     #[Computed]
     public function versiList()
     {
-        return DB::table('sikeutxn_snap_hdrs')->where('periode', $this->periode)->where('status', SnapshotJurnal::STATUS_SELESAI)
+        return DB::table('sikeutxn_snap_hdrs')->where('entitas', $this->entitas)->where('periode', $this->periode)->where('status', SnapshotJurnal::STATUS_SELESAI)
             ->orderByDesc('versi')->get(['snap_id', 'versi', 'selesai_at', 'jumlah_baris', 'total_debit', 'total_kredit', 'checksum'])
             ->map(function ($versi) { $versi->snap_id = (int) $versi->snap_id; return $versi; });
     }
@@ -99,6 +106,8 @@ new class extends Component {
 <div>
     <x-page-title title="Bandingkan Versi"
         subtitle="Transaksi yang baru, hilang, atau berubah antara dua snapshot jurnal satu periode" />
+
+    <x-pilih-entitas :entitas="$entitas" />
 
     <div class="w-full min-h-[calc(100vh-5rem)] bg-surface-soft dark:bg-gray-900">
         <div class="px-6 pt-4 pb-6 space-y-4">

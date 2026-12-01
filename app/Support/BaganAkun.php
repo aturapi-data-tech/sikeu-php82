@@ -6,7 +6,8 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Aturan bersama Bagan Akun (sikeumst_akuns) & Peta Akun SIRUS (sikeumst_peta_akun_sirus).
+ * Aturan bersama Bagan Akun (sikeumst_akuns) & Peta Akun sumber (sikeumst_peta_akun_sirus, berkunci (entitas, acc_id_sirus) —
+ * satu tabel untuk semua sumber: SIRUS/RS, SIKLIK/KLINIK; kode akun sumber boleh kembar antar-entitas).
  *
  * Format kode (jumlah tingkat, digit, pemisah, nomor kontra) TIDAK di sini — dari pengaturan, lihat
  * App\Support\FormatKodeAkun. Tingkat 1 = kelompok (dibuat di Data Induk › Kelompok Akun). Di bawahnya akun dibuat
@@ -15,7 +16,7 @@ use Illuminate\Support\Facades\DB;
  */
 class BaganAkun
 {
-    private const CACHE_AKUN_SIRUS = 'sikeu.sirus-akun-list';
+    private const CACHE_AKUN_SUMBER = 'sikeu.sumber-akun-list.';
 
     public const LABEL_ARUS_KAS = ['O' => 'Operasi', 'I' => 'Investasi', 'F' => 'Pendanaan'];
 
@@ -69,18 +70,20 @@ class BaganAkun
     }
 
     /**
-     * Daftar akun SIRUS lewat API /akun, di-cache 10 menit supaya buka-tutup layar tidak memanggil API terus.
+     * Daftar akun SUMBER entitas (SIRUS untuk RS, SIKLIK untuk KLINIK) lewat API /akun, di-cache 10 menit PER ENTITAS
+     * supaya buka-tutup layar tidak memanggil API terus.
      * @return array<string, array{acc_id: string, acc_name: string, acc_group: string, active_status: string, dk_status: string}>
      */
-    public static function akunSirusList(bool $segarkan = false): array
+    public static function akunSumberList(string $entitas, bool $segarkan = false): array
     {
+        $entitas = Entitas::wajib($entitas);
         if ($segarkan) {
-            Cache::forget(self::CACHE_AKUN_SIRUS);
+            Cache::forget(self::CACHE_AKUN_SUMBER . $entitas);
         }
 
-        return Cache::remember(self::CACHE_AKUN_SIRUS, 600, function () {
+        return Cache::remember(self::CACHE_AKUN_SUMBER . $entitas, 600, function () use ($entitas) {
             $akunList = [];
-            foreach (SirusApi::get('akun')['akun'] ?? [] as $akun) {
+            foreach (SumberApi::untukEntitas($entitas)->get('akun')['akun'] ?? [] as $akun) {
                 $akunId = trim((string) ($akun['acc_id'] ?? ''));
                 if ($akunId === '') {
                     continue;
@@ -96,6 +99,41 @@ class BaganAkun
 
             return $akunList;
         });
+    }
+
+    /**
+     * USULAN peta akun untuk entitas $entitas dari peta entitas lain ($dariEntitas, bawaan RS): akun sumber yang
+     * kodenya SAMA dan namanya SAMA PERSIS (huruf besar/kecil & spasi ganda diabaikan) di kedua sumber. Hanya usulan —
+     * tidak menulis apa pun; pemakai menerapkannya dari layar Peta Akun (tiap usulan dicatat ke audit). Kode sama tetapi
+     * nama beda = TIDAK diusulkan (kode legacy bisa kembar dengan arti lain). Akun yang sudah dipetakan dilewati.
+     * @param array<string, array{acc_id: string, acc_name: string}> $akunSumberList daftar akun sumber entitas tujuan
+     * @return array<string, array{acc_id: string, acc_name: string, akun_id: string, nama_akun: string, dibukukan: string}>
+     */
+    public static function usulanPeta(string $entitas, array $akunSumberList, string $dariEntitas = Entitas::BAWAAN): array
+    {
+        $entitas = Entitas::wajib($entitas);
+        $dariEntitas = Entitas::wajib($dariEntitas);
+        if ($entitas === $dariEntitas) {
+            return [];
+        }
+        $normal = fn (?string $teks) => mb_strtoupper(preg_replace('/\s+/', ' ', trim((string) $teks)));
+        $sudahList = DB::table('sikeumst_peta_akun_sirus')->where('entitas', $entitas)->pluck('acc_id_sirus')->flip()->all();
+        $acuanList = DB::table('sikeumst_peta_akun_sirus as p')->join('sikeumst_akuns as a', 'a.akun_id', '=', 'p.akun_id')
+            ->where('p.entitas', $dariEntitas)->where('a.tipe', 'D')->where('a.aktif', '1')
+            ->get(['p.acc_id_sirus', 'p.nama_sirus', 'p.akun_id', 'p.dibukukan', 'a.nama'])->keyBy('acc_id_sirus');
+
+        $hasil = [];
+        foreach ($akunSumberList as $accId => $akun) {
+            $acuan = $acuanList[$accId] ?? null;
+            if (isset($sudahList[$accId]) || !$acuan || $normal($acuan->nama_sirus) === '' || $normal($acuan->nama_sirus) !== $normal($akun['acc_name'] ?? '')) {
+                continue;
+            }
+            $hasil[$accId] = ['acc_id' => (string) $accId, 'acc_name' => (string) ($akun['acc_name'] ?? ''), 'akun_id' => (string) $acuan->akun_id,
+                'nama_akun' => (string) $acuan->nama, 'dibukukan' => (string) $acuan->dibukukan];
+        }
+        ksort($hasil);
+
+        return $hasil;
     }
 
     /** Catat perubahan master ke sikeutxn_audit_logs. */

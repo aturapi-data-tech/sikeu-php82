@@ -1,6 +1,8 @@
 <?php
 
 use Livewire\Component;
+use Livewire\Attributes\Locked;
+use App\Support\Entitas;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Url;
 use Illuminate\Support\Facades\DB;
@@ -18,6 +20,10 @@ use App\Support\SnapshotJurnal;
  * sampai TLE; JUMLAH kedua sisi sejajar di bawah, cetak mendatar. Kolom tidak seimbang → baris TA/TLE merah + baris SELISIH.
  */
 new class extends Component {
+    /** Entitas pembukuan halaman ini (RS / KLINIK) — disalin dari sesi saat mount, dikunci supaya aksi tak berbelok. */
+    #[Locked]
+    public string $entitas = '';
+
     #[Url(as: 'periode', except: '')]
     public string $periode = '';
 
@@ -37,22 +43,23 @@ new class extends Component {
 
     public function mount(): void
     {
+        $this->entitas = Entitas::aktif();
         if (!SnapshotJurnal::periodeValid($this->periode)) {
-            $this->periode = (string) (DB::table('sikeumst_periodes')->whereNotNull('snap_id_sah')->max('periode')
-                ?? DB::table('sikeumst_periodes')->max('periode') ?? now()->format('Ym'));
+            $this->periode = (string) (DB::table('sikeumst_periodes')->where('entitas', $this->entitas)->whereNotNull('snap_id_sah')->max('periode')
+                ?? DB::table('sikeumst_periodes')->where('entitas', $this->entitas)->max('periode') ?? now()->format('Ym'));
         }
     }
 
     #[Computed]
     public function periodeList(): array
     {
-        return DB::table('sikeumst_periodes')->orderByDesc('periode')->get(['periode', 'status', 'snap_id_sah'])->keyBy('periode')->all();
+        return DB::table('sikeumst_periodes')->where('entitas', $this->entitas)->orderByDesc('periode')->get(['periode', 'status', 'snap_id_sah'])->keyBy('periode')->all();
     }
 
     #[Computed]
     public function laporan(): array
     {
-        return LaporanKeuangan::neraca($this->periode, $this->lapId !== '' ? (int) $this->lapId : null);
+        return LaporanKeuangan::neraca($this->entitas, $this->periode, $this->lapId !== '' ? (int) $this->lapId : null);
     }
 
     #[Computed]
@@ -73,7 +80,7 @@ new class extends Component {
     #[Computed]
     public function saldoAwalSah(): bool
     {
-        return (bool) (new SaldoAwal())->jurnal((int) substr($this->periode, 0, 4))['sah'];
+        return (bool) (new SaldoAwal($this->entitas))->jurnal((int) substr($this->periode, 0, 4))['sah'];
     }
 
     /** Kolom yang tidak seimbang (Aset ≠ Liabilitas + Ekuitas, atau buku besar sendiri tidak seimbang): [kunci => selisih] */
@@ -140,8 +147,10 @@ new class extends Component {
     {{-- Topbar (sebelah logo): nama laporan · periode · template. wire:key ikut periode & template → judul berganti. --}}
     <div wire:key="judul-{{ $periode }}-{{ $this->laporan['template']->lap_id ?? 0 }}">
         <x-page-title title="Laporan Posisi Keuangan (Neraca)"
-            subtitle="Per {{ LaporanKeuangan::tanggalAkhir($periode) }} · Template: {{ $this->laporan['template']->nama ?? '-' }}" />
+            subtitle="{{ \App\Support\Entitas::nama($entitas) }} · Per {{ LaporanKeuangan::tanggalAkhir($periode) }} · Template: {{ $this->laporan['template']->nama ?? '-' }}" />
     </div>
+
+    <x-pilih-entitas :entitas="$entitas" class="print:hidden" />
 
     <div class="w-full min-h-[calc(100vh-5rem)] bg-surface-soft dark:bg-gray-900">
         <div class="px-6 pt-2 pb-6 space-y-4">
@@ -210,7 +219,7 @@ new class extends Component {
                 @if ($this->periodeBelumPosting !== [])
                     <div role="status" class="px-4 py-2 text-sm rounded-lg bg-warning-soft text-fg-warning">
                         Belum diposting: {{ implode(', ', $this->periodeBelumPosting) }} — saldo akhir {{ SnapshotJurnal::labelPeriode($periode) }} belum lengkap.
-                        <x-tautan-halaman route="buku-besar.periode" :params="['tahun' => substr($periode, 0, 4)]" class="font-medium underline">Tarik Data SIRUS</x-tautan-halaman>
+                        <x-tautan-halaman route="buku-besar.periode" :params="['tahun' => substr($periode, 0, 4)]" class="font-medium underline">Tarik Data {{ \App\Support\Entitas::labelSumber($entitas) }}</x-tautan-halaman>
                     </div>
                 @endif
                 @if (($pemeriksaan['yatim'] ?? []) !== [])
@@ -259,6 +268,7 @@ new class extends Component {
                 {{-- Kop laporan hanya saat DICETAK (di layar judul ada di topbar) --}}
                 <div class="hidden px-6 pt-5 pb-2 text-center print:block">
                     <p class="text-sm font-semibold uppercase text-ink dark:text-gray-100">{{ \App\Support\Identitas::get()->nama ?: config('app.name') }}</p>
+                    <p class="text-sm text-ink dark:text-gray-100">Entitas: {{ \App\Support\Entitas::nama($entitas) }}</p>
                     <p class="text-base font-bold text-ink dark:text-gray-100">LAPORAN POSISI KEUANGAN (NERACA)</p>
                     <p class="text-sm text-muted dark:text-gray-400">Per {{ LaporanKeuangan::tanggalAkhir($periode) }}</p>
                 </div>
@@ -336,6 +346,6 @@ new class extends Component {
             </div>
         </div>
     </div>
-    <livewire:pages::buku-besar.mutasi-akun.mutasi-akun-modal wire:key="mutasi-akun-modal" />
+    <livewire:pages::buku-besar.mutasi-akun.mutasi-akun-modal :entitas="$entitas" wire:key="mutasi-akun-modal-{{ $entitas }}" />
 </div>
 

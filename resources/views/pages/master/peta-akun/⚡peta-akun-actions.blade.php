@@ -1,13 +1,16 @@
 <?php
 
 use Livewire\Component;
+use Livewire\Attributes\Locked;
+use App\Support\Entitas;
 use Livewire\Attributes\On;
 use Illuminate\Support\Facades\DB;
 use App\Support\BaganAkun;
 use App\Http\Traits\Concerns\WithRenderVersioningTrait;
 
 /**
- * Modal petakan / ubah peta satu akun SIRUS ke akun detail SIKEU, plus hapus peta yang akunnya sudah hilang dari SIRUS.
+ * Modal petakan / ubah peta satu akun SUMBER (SIRUS / SIKLIK, per entitas) ke akun detail SIKEU, plus hapus peta yang
+ * akunnya sudah hilang dari sumber. Entitas dikirim halaman induk (:entitas), dikunci; semua query peta disaring entitas.
  * Peta dibaca saat POSTING snapshot, jadi perubahan berlaku untuk posting berikutnya; periode terkunci tidak ikut berubah.
  */
 new class extends Component {
@@ -16,15 +19,24 @@ new class extends Component {
     public array $renderVersions = [];
     protected array $renderAreas = ['modal'];
 
+    #[Locked]
+    public string $entitas = '';
+
     public string $accIdSirus = '';
     public string $namaSirus = '';
     public string $dkSirus = '';
     public string $akunIdLama = '';
     public string $akunId = '';
 
-    public function mount(): void
+    public function mount(string $entitas = ''): void
     {
+        $this->entitas = Entitas::ada($entitas) ? $entitas : Entitas::aktif();
         $this->registerAreas(['modal']);
+    }
+
+    private function petaQuery()
+    {
+        return DB::table('sikeumst_peta_akun_sirus')->where('entitas', $this->entitas);
     }
 
     private function wajibBolehKelola(): void
@@ -37,10 +49,10 @@ new class extends Component {
     {
         $this->wajibBolehKelola();
         $this->resetValidation();
-        $peta = DB::table('sikeumst_peta_akun_sirus')->where('acc_id_sirus', $accIdSirus)->first();
-        $sirus = rescue(fn () => BaganAkun::akunSirusList()[$accIdSirus] ?? null, null, false);
+        $peta = $this->petaQuery()->where('acc_id_sirus', $accIdSirus)->first();
+        $sirus = rescue(fn () => BaganAkun::akunSumberList($this->entitas)[$accIdSirus] ?? null, null, false);
         if ($peta === null && $sirus === null) {
-            $this->dispatch('toast', type: 'error', message: 'Akun SIRUS tidak ditemukan.');
+            $this->dispatch('toast', type: 'error', message: 'Akun ' . Entitas::labelSumber($this->entitas) . ' tidak ditemukan.');
             return;
         }
         $this->accIdSirus = $accIdSirus;
@@ -84,22 +96,22 @@ new class extends Component {
         }
 
         DB::transaction(function () {
-            $ada = DB::table('sikeumst_peta_akun_sirus')->where('acc_id_sirus', $this->accIdSirus)->exists();
+            $ada = $this->petaQuery()->where('acc_id_sirus', $this->accIdSirus)->exists();
             if ($ada) {
-                DB::table('sikeumst_peta_akun_sirus')->where('acc_id_sirus', $this->accIdSirus)
+                $this->petaQuery()->where('acc_id_sirus', $this->accIdSirus)
                     ->update(['akun_id' => $this->akunId, 'nama_sirus' => $this->namaSirus ?: null, 'updated_at' => now()]);
             }
             if (!$ada) {
                 DB::table('sikeumst_peta_akun_sirus')->insert([
-                    'acc_id_sirus' => $this->accIdSirus, 'nama_sirus' => $this->namaSirus ?: null, 'akun_id' => $this->akunId,
+                    'entitas' => $this->entitas, 'acc_id_sirus' => $this->accIdSirus, 'nama_sirus' => $this->namaSirus ?: null, 'akun_id' => $this->akunId,
                     'dibuat_oleh' => auth()->id(), 'created_at' => now(),
                 ]);
             }
-            BaganAkun::catatAudit($ada ? 'UBAH' : 'TAMBAH', 'SIKEUMST_PETA_AKUN_SIRUS', $this->accIdSirus,
+            BaganAkun::catatAudit($ada ? 'UBAH' : 'TAMBAH', 'SIKEUMST_PETA_AKUN_SIRUS', Entitas::kunciAudit($this->entitas, $this->accIdSirus),
                 $ada ? ['akun_id' => $this->akunIdLama] : null, ['akun_id' => $this->akunId]);
         });
 
-        $this->dispatch('toast', type: 'success', message: "Akun SIRUS {$this->accIdSirus} dipetakan ke {$this->akunId}.");
+        $this->dispatch('toast', type: 'success', message: "Akun " . Entitas::labelSumber($this->entitas) . " {$this->accIdSirus} dipetakan ke {$this->akunId} (entitas {$this->entitas}).");
         $this->closeModal();
         $this->dispatch('master.peta-akun.saved');
     }
@@ -109,20 +121,20 @@ new class extends Component {
     {
         $this->wajibBolehKelola();
         try {
-            $masihAda = isset(BaganAkun::akunSirusList(true)[$accIdSirus]);
+            $masihAda = isset(BaganAkun::akunSumberList($this->entitas, true)[$accIdSirus]);
         } catch (\Throwable $exception) {
-            $this->dispatch('toast', type: 'error', message: 'API SIRUS tidak terbaca — peta tidak dihapus supaya tak ada akun yang lepas.');
+            $this->dispatch('toast', type: 'error', message: 'API ' . Entitas::labelSumber($this->entitas) . ' tidak terbaca — peta tidak dihapus supaya tak ada akun yang lepas.');
             return;
         }
         if ($masihAda) {
-            $this->dispatch('toast', type: 'error', message: 'Akun ini masih ada di SIRUS. Ubah tujuannya, jangan dihapus.');
+            $this->dispatch('toast', type: 'error', message: 'Akun ini masih ada di ' . Entitas::labelSumber($this->entitas) . '. Ubah tujuannya, jangan dihapus.');
             return;
         }
-        $peta = DB::table('sikeumst_peta_akun_sirus')->where('acc_id_sirus', $accIdSirus)->first();
+        $peta = $this->petaQuery()->where('acc_id_sirus', $accIdSirus)->first();
         if ($peta) {
             DB::transaction(function () use ($accIdSirus, $peta) {
-                DB::table('sikeumst_peta_akun_sirus')->where('acc_id_sirus', $accIdSirus)->delete();
-                BaganAkun::catatAudit('HAPUS', 'SIKEUMST_PETA_AKUN_SIRUS', $accIdSirus, (array) $peta, null);
+                $this->petaQuery()->where('acc_id_sirus', $accIdSirus)->delete();
+                BaganAkun::catatAudit('HAPUS', 'SIKEUMST_PETA_AKUN_SIRUS', Entitas::kunciAudit($this->entitas, $accIdSirus), (array) $peta, null);
             });
         }
         $this->dispatch('toast', type: 'success', message: "Peta {$accIdSirus} dihapus.");
@@ -147,20 +159,20 @@ new class extends Component {
             label="Peta Akun"
             :wireKey="$this->renderKey('modal', [$accIdSirus ?: 'kosong'])">
 
-            <x-modul-dokumen.header judul="Peta Akun SIRUS {{ $accIdSirus }}"
+            <x-modul-dokumen.header judul="Peta Akun {{ Entitas::labelSumber($entitas) }} {{ $accIdSirus }}"
                 ikon="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" tutupAlpine="tryClose()">
-                Transaksi SIRUS di akun ini masuk ke akun SIKEU yang dipilih saat snapshot diposting.
+                Transaksi {{ Entitas::labelSumber($entitas) }} di akun ini masuk ke akun SIKEU yang dipilih saat snapshot diposting.
             </x-modul-dokumen.header>
 
             <div class="flex-1 px-4 py-4 bg-surface-soft dark:bg-gray-950/20">
               <div class="grid items-start grid-cols-1 gap-4 lg:grid-cols-2">
-                <x-border-form title="Akun SIRUS">
+                <x-border-form title="Akun {{ Entitas::labelSumber($entitas) }}">
                     <dl class="grid grid-cols-3 gap-2 text-sm">
                         <dt class="text-muted dark:text-gray-400">Kode</dt>
                         <dd class="col-span-2 font-mono text-ink dark:text-gray-200">{{ $accIdSirus }}</dd>
                         <dt class="text-muted dark:text-gray-400">Nama</dt>
                         <dd class="col-span-2 text-ink dark:text-gray-200">{{ $namaSirus ?: '-' }}</dd>
-                        <dt class="text-muted dark:text-gray-400">Saldo normal SIRUS</dt>
+                        <dt class="text-muted dark:text-gray-400">Saldo normal {{ Entitas::labelSumber($entitas) }}</dt>
                         <dd class="col-span-2 text-ink dark:text-gray-200">{{ ['D' => 'Debit', 'K' => 'Kredit'][$dkSirus] ?? '-' }}</dd>
                     </dl>
                 </x-border-form>

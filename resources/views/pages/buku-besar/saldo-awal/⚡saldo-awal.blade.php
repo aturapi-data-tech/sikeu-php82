@@ -1,6 +1,8 @@
 <?php
 
 use Livewire\Component;
+use Livewire\Attributes\Locked;
+use App\Support\Entitas;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Url;
 use Illuminate\Support\Facades\DB;
@@ -17,6 +19,10 @@ use App\Support\SaldoAwal;
  * Logika di App\Support\SaldoAwal. Hak: isi/sahkan = jurnal.posting. Tahun pertama & akun laba: Pengaturan Pembukuan.
  */
 new class extends Component {
+    /** Entitas pembukuan halaman ini (RS / KLINIK) — disalin dari sesi saat mount, dikunci supaya aksi tak berbelok. */
+    #[Locked]
+    public string $entitas = '';
+
     #[Url(as: 'tahun', except: '')]
     public string $tahun = '';
 
@@ -33,7 +39,8 @@ new class extends Component {
 
     public function mount(): void
     {
-        $this->tahunMulai = (string) SaldoAwal::tahunMulai();
+        $this->entitas = Entitas::aktif();
+        $this->tahunMulai = (string) SaldoAwal::tahunMulai($this->entitas);
         if (!$this->tahunSah()) {
             $this->tahun = $this->tahunMulai;
         }
@@ -75,7 +82,7 @@ new class extends Component {
     #[Computed]
     public function mode(): string
     {
-        $tahunMulai = SaldoAwal::tahunMulai();
+        $tahunMulai = SaldoAwal::tahunMulai($this->entitas);
 
         return match (true) {
             (int) $this->tahun === $tahunMulai => 'pertama',
@@ -87,13 +94,13 @@ new class extends Component {
     #[Computed]
     public function periodeAwal(): ?object
     {
-        return $this->tahunSah() ? DB::table('sikeumst_periodes')->where('periode', SaldoAwal::periodeAwal((int) $this->tahun))->first() : null;
+        return $this->tahunSah() ? DB::table('sikeumst_periodes')->where('entitas', $this->entitas)->where('periode', SaldoAwal::periodeAwal((int) $this->tahun))->first() : null;
     }
 
     #[Computed]
     public function jurnal(): array
     {
-        return $this->tahunSah() ? (new SaldoAwal())->jurnal((int) $this->tahun) : ['draft' => null, 'sah' => null];
+        return $this->tahunSah() ? (new SaldoAwal($this->entitas))->jurnal((int) $this->tahun) : ['draft' => null, 'sah' => null];
     }
 
     /** Akun Detail Neraca aktif (tanpa akun laba berjalan), urut kelompok lalu kode. */
@@ -103,7 +110,7 @@ new class extends Component {
         return DB::table('sikeumst_akuns as a')->join('sikeumst_akun_kelompoks as k', 'k.kelompok_id', '=', 'a.kelompok_id')
             ->leftJoin('sikeumst_akuns as i', 'i.akun_id', '=', 'a.induk_id')
             ->where('a.tipe', 'D')->where('a.aktif', '1')->where('k.jenis_laporan', 'N')
-            ->where('a.akun_id', '<>', Pengaturan::ambil('akun.laba_berjalan'))
+            ->where('a.akun_id', '<>', SaldoAwal::akunLaba($this->entitas)['berjalan'])
             ->orderBy('k.urut')->orderBy('a.akun_id')
             ->get(['a.akun_id', 'a.nama', 'a.saldo_normal', 'k.nama as kelompok', 'a.induk_id', 'i.nama as nama_induk'])
             ->map(fn ($row) => (array) $row)->all();
@@ -121,7 +128,7 @@ new class extends Component {
     #[Computed]
     public function diteruskan(): array
     {
-        return $this->mode === 'diteruskan' ? (new SaldoAwal())->diteruskan((int) $this->tahun) : ['saldo' => [], 'laba_tahun_lalu' => 0.0];
+        return $this->mode === 'diteruskan' ? (new SaldoAwal($this->entitas))->diteruskan((int) $this->tahun) : ['saldo' => [], 'laba_tahun_lalu' => 0.0];
     }
 
     /** Isi form dari draft (bila ada) atau saldo awal sah. */
@@ -133,7 +140,7 @@ new class extends Component {
             return;
         }
         $jurnal = $this->jurnal['draft'] ?? $this->jurnal['sah'];
-        $barisList = $jurnal ? (new SaldoAwal())->baris((int) $jurnal->jurnal_id) : [];
+        $barisList = $jurnal ? (new SaldoAwal($this->entitas))->baris((int) $jurnal->jurnal_id) : [];
         foreach ($barisList as $baris) {
             $this->isian[self::kunciIsian((string) $baris['akun_id'])] = [
                 'd' => (float) $baris['debit'] != 0.0 ? (float) $baris['debit'] : '',
@@ -195,7 +202,7 @@ new class extends Component {
             return false;
         }
         // akun yang dimuat dari draft lalu dikosongkan tetap ada di $isian → terkirim sebagai 0 (baris dihapus)
-        (new SaldoAwal())->simpanIsian((int) $this->tahun, $nilaiList, auth()->id());
+        (new SaldoAwal($this->entitas))->simpanIsian((int) $this->tahun, $nilaiList, auth()->id());
 
         return true;
     }
@@ -218,7 +225,7 @@ new class extends Component {
         $this->wajibPosting();
         try {
             if ($this->simpanDraftDiam()) {
-                (new SaldoAwal())->sahkan((int) $this->tahun, auth()->id());
+                (new SaldoAwal($this->entitas))->sahkan((int) $this->tahun, auth()->id());
                 $this->dispatch('toast', type: 'success', message: "Saldo awal {$this->tahun} disahkan dan langsung dipakai Neraca Saldo & laporan.");
             }
         } catch (\Throwable $exception) {
@@ -237,7 +244,7 @@ new class extends Component {
         }
         try {
             if ($this->simpanDraftDiam()) {
-                (new SaldoAwal())->seimbangkan((int) $this->tahun, $this->akunPenyeimbang);
+                (new SaldoAwal($this->entitas))->seimbangkan((int) $this->tahun, $this->akunPenyeimbang);
                 $this->dispatch('toast', type: 'success', message: "Selisih dimasukkan ke {$this->akunPenyeimbang}. Akun ini wajib ditelusuri sampai nol.");
             }
         } catch (\Throwable $exception) {
@@ -251,7 +258,7 @@ new class extends Component {
     {
         $this->wajibPosting();
         try {
-            (new SaldoAwal())->hapusDraft((int) $this->tahun);
+            (new SaldoAwal($this->entitas))->hapusDraft((int) $this->tahun);
             $this->dispatch('toast', type: 'success', message: 'Draft dibuang — form kembali ke saldo awal sah (bila ada).');
         } catch (\Throwable $exception) {
             $this->dispatch('toast', type: 'error', message: $exception->getMessage());
@@ -267,6 +274,8 @@ new class extends Component {
     <x-page-title
         title="Saldo Awal"
         subtitle="Saldo akun per 1 Januari tahun pertama SIKEU — diisi di sini dari neraca penutup / audit, wajib seimbang, lalu disahkan. Tahun berikutnya diteruskan otomatis." />
+
+    <x-pilih-entitas :entitas="$entitas" />
 
     <div class="w-full min-h-[calc(100vh-5rem)] bg-surface-soft dark:bg-gray-900">
         <div class="px-6 pt-2 pb-6 space-y-4">
@@ -326,7 +335,7 @@ new class extends Component {
                     (diteruskan otomatis, angka di bawah ikut berubah bila jurnal {{ (int) $tahun - 1 }} berubah). Koreksi dilakukan lewat
                     <a href="{{ route('buku-besar.jurnal-umum') }}" wire:navigate class="font-semibold underline">Jurnal Umum</a> di tahun yang bersangkutan.
                     @if ($this->diteruskan['laba_tahun_lalu'] != 0.0)
-                        <br>Laba tahun lalu Rp {{ Format::uang($this->diteruskan['laba_tahun_lalu']) }} sudah dihitung ke akun laba ditahan ({{ SaldoAwal::akunLaba()['ditahan'] }}).
+                        <br>Laba tahun lalu Rp {{ Format::uang($this->diteruskan['laba_tahun_lalu']) }} sudah dihitung ke akun laba ditahan ({{ SaldoAwal::akunLaba($this->entitas)['ditahan'] }}).
                     @endif
                 </div>
                 <div class="overflow-x-auto bg-canvas border border-hairline shadow-sm rounded-2xl dark:border-gray-700 dark:bg-gray-900">

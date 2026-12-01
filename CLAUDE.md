@@ -6,8 +6,9 @@ Oracle 10g (yajra/laravel-oci8), Tailwind + Alpine, Spatie Permission.
 
 ## Aturan keras
 
-1. **SIRUS = baca saja, LEWAT API.** Data SIRUS hanya lewat `App\Support\SirusApi` (`/api/sikeu` di SIRUS,
-   JWT, akun ber-role Api Sikeu). SIKEU TIDAK punya koneksi database ke skema SIRUS — jangan menambahkannya.
+1. **SIRUS (dan SIKLIK) = baca saja, LEWAT API.** Data sumber hanya lewat `App\Support\SumberApi::untuk('sirus'|'siklik')`
+   (`/api/sikeu` di server sumber, JWT, akun ber-role Api Sikeu; config `services.sumber.*`, env lama `SIKEU_API_*` = SIRUS).
+   SIKEU TIDAK punya koneksi database ke skema SIRUS / SIKLIK — jangan menambahkannya.
    Data baru yang dibutuhkan = endpoint baru di SIRUS (`routes/api-sikeu.php`, `Api\Sikeu\JurnalApiController`),
    dikerjakan di branch `develop` SIRUS. Bila suatu fitur butuh MENULIS ke SIRUS, **berhenti dan tanya user**.
 2. **Transaksi pelayanan tetap di SIRUS**: kasir RJ/UGD/RI/apotek, piutang, penerimaan PBF, hutang/DP
@@ -44,8 +45,8 @@ Oracle 10g (yajra/laravel-oci8), Tailwind + Alpine, Spatie Permission.
 7. **Hal yang beda antar-instansi = pengaturan, bukan konstanta** (tabel `sikeumst_pengaturans`, DDL 04, kelas
    `App\Support\Pengaturan`). Format kode akun dibaca lewat `App\Support\FormatKodeAkun` — jangan menulis
    jumlah tingkat/digit/pemisah/nomor kontra di kode.
-8. **Buku besar** (`App\Support\BukuBesar`, layar Pembukuan › Tarik Data SIRUS / Neraca Saldo / Buku Besar):
-   versi snapshot yang DISAHKAN per periode diposting jadi satu jurnal per hari (sumber SIRUS), baris = Σ per
+8. **Buku besar** (`App\Support\BukuBesar`, layar Pembukuan › Tarik Data / Neraca Saldo / Buku Besar), per entitas:
+   versi snapshot yang DISAHKAN per periode diposting jadi satu jurnal per hari (sumber SIRUS / SIKLIK sesuai entitas), baris = Σ per
    (tanggal, cabang, akun, lawan, sisi) lewat peta akun; posting ulang selama periode Buka → jurnal lama status B.
    Saldo = Σ jurnal status P (akun L hanya sejak Januari). Kunci berurutan dari bulan terlama; buka kunci hanya
    periode terkunci terakhir + alasan. Jangan UPDATE/DELETE jurnal P — batalkan (status B).
@@ -54,12 +55,20 @@ Oracle 10g (yajra/laravel-oci8), Tailwind + Alpine, Spatie Permission.
    Jangan menulis `<svg>` inline / emoji / tanda "+" di label ("Tambah …" + ikon `tambah`). Baris tabel: `x-action-edit`,
    `x-lihat-button`, `x-cetak-button`, `x-action-delete`. Aksi baru → tambah entri di peta dulu.
 9. **Akuntansi & laporan keuangan**: baca skill `keuangan-rs` dulu (standar, kebijakan RS, celah data SIRUS, urutan kerja).
+11. **Multi-sumber = BUKU TERPISAH per entitas** (RS ← SIRUS, KLINIK ← SIKLIK; `App\Support\Entitas`, DDL 12,
+   `docs/multi-sumber.md`). Snapshot, peta akun, tahun buku, periode, jurnal, saldo berkolom `ENTITAS`; bagan akun & template
+   laporan dipakai bersama. Kelas pembukuan dibuat per entitas (`new BukuBesar($entitas)`, `SaldoAwal`, `JurnalUmum`,
+   `LaporanKeuangan::neraca($entitas, …)`); query tabel berentitas WAJIB `->where('entitas', …)` dan sisipan WAJIB mengisi
+   `entitas`. Halaman: `#[Locked] public string $entitas` diisi `Entitas::aktif()` saat mount + `<x-pilih-entitas>`.
+   Peta akun sumber baru dimulai kosong (usulan nama-sama dari peta RS, tidak pernah posting otomatis). Konsolidasi belum ada.
 
 ## Uji lokal
 
 - `.env`: `DB_HOST=localhost` = Oracle lokal dev (boleh tulis ke skema SIKEU). Bila `DB_HOST` mengarah
   ke server produksi, perlakukan hanya-baca.
-- Cek API SIRUS: menu Sistem › Sambungan SIRUS (Admin).
+- Cek API SIRUS & SIKLIK: menu Sistem › Sambungan Sumber Data (Admin).
+- Uji multi-sumber: `php artisan test tests/Feature/SumberApiTest.php` (Http::fake, tanpa DB);
+  `SIKEU_UJI_ORACLE=1 php artisan test tests/Feature/MultiSumberOracleTest.php` (Oracle lokal, transaksi di-rollback, butuh DDL 12).
 - `SnapshotJurnal` kelas INSTANCE: yajra `insertGetId` gagal dari method statis.
 - Kelas Tailwind baru wajib `npm run build`.
 - Tanya user sebelum commit.

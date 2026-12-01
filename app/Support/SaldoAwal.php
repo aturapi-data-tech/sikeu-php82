@@ -18,10 +18,24 @@ use RuntimeException;
  *   - Selisih D/K TIDAK diseimbangkan diam-diam: pemakai memilih sendiri akun penampungnya (seimbangkan()).
  *   - sahkan(): wajib seimbang, periode Januari Buka → status P; saldo awal sah sebelumnya dibatalkan (status B).
  *   - Akun Laba Rugi & akun laba berjalan tidak punya saldo awal (laba tahun lalu masuk akun laba ditahan).
+ *   - PER ENTITAS (RS / KLINIK): instance = satu entitas; tahun pertama & akun laba diatur per entitas
+ *     (Entitas::kunciPengaturan — RS memakai kunci lama, KLINIK "pembukuan.tahun_mulai@KLINIK"; akun laba mewarisi RS).
  */
 class SaldoAwal
 {
     public const SUMBER = 'SALDO_AWAL';
+
+    private string $entitas;
+
+    public function __construct(?string $entitas = null)
+    {
+        $this->entitas = Entitas::wajib($entitas ?? Entitas::aktif());
+    }
+
+    private function jurnalHdrs()
+    {
+        return DB::table('sikeutxn_jurnal_hdrs')->where('entitas', $this->entitas);
+    }
 
     public static function periodeAwal(int $tahun): string
     {
@@ -30,21 +44,22 @@ class SaldoAwal
 
     public const KUNCI_TAHUN_MULAI = 'pembukuan.tahun_mulai';
 
-    /** Tahun pertama pembukuan di SIKEU (pengaturan); bawaan = tahun buku terlama. */
-    public static function tahunMulai(): int
+    /** Tahun pertama pembukuan entitas di SIKEU (pengaturan per entitas); bawaan = tahun buku terlama entitas itu. */
+    public static function tahunMulai(string $entitas): int
     {
-        $tahun = Pengaturan::ambil(self::KUNCI_TAHUN_MULAI);
+        $entitas = Entitas::wajib($entitas);
+        $tahun = Entitas::pengaturan(self::KUNCI_TAHUN_MULAI, $entitas);
         if (preg_match('/^\d{4}$/', $tahun)) {
             return (int) $tahun;
         }
 
-        return (int) (DB::table('sikeumst_tahun_bukus')->min('tahun') ?? now()->format('Y'));
+        return (int) (DB::table('sikeumst_tahun_bukus')->where('entitas', $entitas)->min('tahun') ?? now()->format('Y'));
     }
 
     /** Saldo awal hanya boleh diisi untuk tahun pertama SIKEU. */
-    public static function wajibTahunPertama(int $tahun): void
+    public static function wajibTahunPertama(int $tahun, string $entitas): void
     {
-        $tahunMulai = self::tahunMulai();
+        $tahunMulai = self::tahunMulai($entitas);
         if ($tahun > $tahunMulai) {
             throw new RuntimeException("Saldo awal {$tahun} tidak diisi — diteruskan otomatis dari saldo akhir Desember " . ($tahun - 1)
                 . ". Saldo awal hanya diisi untuk tahun pertama SIKEU ({$tahunMulai}).");
@@ -62,9 +77,10 @@ class SaldoAwal
      * @return array{arah: string, lama: int, baru: int, saldo_awal: array<int, string>, periode_posting: array<int, string>,
      *   terkunci: array<int, string>, tahun_perlu_dibuka: array<int, int>, boleh: bool, galat: ?string}
      */
-    public static function dampakSetUlang(int $tahunBaru): array
+    public static function dampakSetUlang(int $tahunBaru, string $entitas): array
     {
-        $lama = self::tahunMulai();
+        $entitas = Entitas::wajib($entitas);
+        $lama = self::tahunMulai($entitas);
         $hasil = ['arah' => $tahunBaru < $lama ? 'mundur' : ($tahunBaru > $lama ? 'maju' : 'sama'), 'lama' => $lama, 'baru' => $tahunBaru,
             'saldo_awal' => [], 'periode_posting' => [], 'terkunci' => [], 'tahun_perlu_dibuka' => [], 'boleh' => false, 'galat' => null];
         if ($tahunBaru < 2000 || $tahunBaru > 2100) {
@@ -77,12 +93,12 @@ class SaldoAwal
         }
         $batas = self::periodeAwal($tahunBaru);
         // saldo awal (draft/sah) di tahun selain tahun baru
-        $hasil['saldo_awal'] = DB::table('sikeutxn_jurnal_hdrs')->where('sumber', self::SUMBER)->whereIn('status', ['D', 'P'])
+        $hasil['saldo_awal'] = DB::table('sikeutxn_jurnal_hdrs')->where('entitas', $entitas)->where('sumber', self::SUMBER)->whereIn('status', ['D', 'P'])
             ->where('periode', '<>', $batas)->orderBy('periode')->pluck('no_jurnal')->map(fn ($nilai) => (string) $nilai)->all();
         if ($hasil['arah'] === 'maju') {
-            $hasil['periode_posting'] = DB::table('sikeumst_periodes')->where('periode', '<', $batas)->whereNotNull('snap_id_sah')
+            $hasil['periode_posting'] = DB::table('sikeumst_periodes')->where('entitas', $entitas)->where('periode', '<', $batas)->whereNotNull('snap_id_sah')
                 ->orderBy('periode')->pluck('periode')->map(fn ($nilai) => (string) $nilai)->all();
-            $hasil['terkunci'] = DB::table('sikeumst_periodes')->where('periode', '<', $batas)
+            $hasil['terkunci'] = DB::table('sikeumst_periodes')->where('entitas', $entitas)->where('periode', '<', $batas)
                 ->whereIn('status', [BukuBesar::STATUS_KUNCI, BukuBesar::STATUS_TUTUP])
                 ->orderBy('periode')->pluck('periode')->map(fn ($nilai) => (string) $nilai)->all();
             if ($hasil['terkunci'] !== []) {
@@ -91,7 +107,7 @@ class SaldoAwal
                 return $hasil;
             }
         }
-        $tahunAda = DB::table('sikeumst_tahun_bukus')->pluck('tahun')->map(fn ($nilai) => (int) $nilai)->all();
+        $tahunAda = DB::table('sikeumst_tahun_bukus')->where('entitas', $entitas)->pluck('tahun')->map(fn ($nilai) => (int) $nilai)->all();
         $tahunAkhir = max([$tahunBaru, ...$tahunAda]);
         for ($tahun = $tahunBaru; $tahun <= $tahunAkhir; $tahun++) {
             if (!in_array($tahun, $tahunAda, true)) {
@@ -104,32 +120,34 @@ class SaldoAwal
     }
 
     /** Set ulang tahun pertama SIKEU (lihat dampakSetUlang). Alasan wajib, tercatat di audit. */
-    public static function setUlangTahunMulai(int $tahunBaru, string $alasan, ?int $userId): array
+    public static function setUlangTahunMulai(int $tahunBaru, string $alasan, ?int $userId, string $entitas): array
     {
+        $entitas = Entitas::wajib($entitas);
         $alasan = trim($alasan);
         if (mb_strlen($alasan) < BukuBesar::ALASAN_MIN || !BaganAkun::teksAman($alasan)) {
             throw new RuntimeException('Alasan wajib, minimal ' . BukuBesar::ALASAN_MIN . ' karakter, tanpa simbol khusus.');
         }
 
-        return DB::transaction(function () use ($tahunBaru, $alasan, $userId) {
-            $dampak = self::dampakSetUlang($tahunBaru);
+        return DB::transaction(function () use ($tahunBaru, $alasan, $userId, $entitas) {
+            $dampak = self::dampakSetUlang($tahunBaru, $entitas);
             if (!$dampak['boleh']) {
                 throw new RuntimeException($dampak['galat'] ?? 'Tidak bisa set ulang.');
             }
             $sekarang = now();
             $batas = self::periodeAwal($tahunBaru);
             // saldo awal tahun lain: draft dihapus, yang sah dibatalkan
-            $draftList = DB::table('sikeutxn_jurnal_hdrs')->where('sumber', self::SUMBER)->where('status', 'D')->where('periode', '<>', $batas)->pluck('jurnal_id');
+            $draftList = DB::table('sikeutxn_jurnal_hdrs')->where('entitas', $entitas)->where('sumber', self::SUMBER)->where('status', 'D')->where('periode', '<>', $batas)->pluck('jurnal_id');
             if ($draftList->isNotEmpty()) {
                 DB::table('sikeutxn_jurnal_dtls')->whereIn('jurnal_id', $draftList)->delete();
                 DB::table('sikeutxn_jurnal_hdrs')->whereIn('jurnal_id', $draftList)->delete();
             }
-            DB::table('sikeutxn_jurnal_hdrs')->where('sumber', self::SUMBER)->where('status', 'P')->where('periode', '<>', $batas)
+            DB::table('sikeutxn_jurnal_hdrs')->where('entitas', $entitas)->where('sumber', self::SUMBER)->where('status', 'P')->where('periode', '<>', $batas)
                 ->update(['status' => 'B', 'dibatalkan_oleh' => $userId, 'dibatalkan_at' => $sekarang,
                     'alasan_batal' => mb_substr("Set ulang tahun pertama ke {$tahunBaru}: {$alasan}", 0, 500), 'updated_at' => $sekarang]);
-            Pengaturan::simpan(self::KUNCI_TAHUN_MULAI, (string) $tahunBaru);
-            $batal = $dampak['arah'] === 'maju' ? (new BukuBesar())->batalkanSebelumTahunMulai($userId) : ['periode' => [], 'jurnal' => 0];
-            BaganAkun::catatAudit('SET_ULANG_TAHUN_MULAI', 'SIKEUMST_PENGATURANS', self::KUNCI_TAHUN_MULAI,
+            $kunciPengaturan = Entitas::kunciPengaturan(self::KUNCI_TAHUN_MULAI, $entitas);
+            Pengaturan::simpan($kunciPengaturan, (string) $tahunBaru);
+            $batal = $dampak['arah'] === 'maju' ? (new BukuBesar($entitas))->batalkanSebelumTahunMulai($userId) : ['periode' => [], 'jurnal' => 0];
+            BaganAkun::catatAudit('SET_ULANG_TAHUN_MULAI', 'SIKEUMST_PENGATURANS', $kunciPengaturan,
                 ['tahun' => $dampak['lama']], ['tahun' => $tahunBaru, 'saldo_awal_dibatalkan' => $dampak['saldo_awal'],
                     'periode_dibatalkan' => $batal['periode'], 'jurnal_dibatalkan' => $batal['jurnal']], $alasan);
 
@@ -137,16 +155,16 @@ class SaldoAwal
         });
     }
 
-    /** Akun laba ditahan & laba berjalan dari pengaturan (divalidasi: Detail aktif). */
-    public static function akunLaba(): array
+    /** Akun laba ditahan & laba berjalan entitas dari pengaturan (bagan sama → bila belum diatur, mewarisi RS). */
+    public static function akunLaba(string $entitas): array
     {
-        return ['ditahan' => Pengaturan::ambil('akun.laba_ditahan'), 'berjalan' => Pengaturan::ambil('akun.laba_berjalan')];
+        return ['ditahan' => Entitas::pengaturan('akun.laba_ditahan', $entitas, true), 'berjalan' => Entitas::pengaturan('akun.laba_berjalan', $entitas, true)];
     }
 
     /** Jurnal saldo awal tahun itu: draft (D) dan yang sah (P). */
     public function jurnal(int $tahun): array
     {
-        $rows = DB::table('sikeutxn_jurnal_hdrs')->where('sumber', self::SUMBER)->where('periode', self::periodeAwal($tahun))
+        $rows = $this->jurnalHdrs()->where('sumber', self::SUMBER)->where('periode', self::periodeAwal($tahun))
             ->whereIn('status', ['D', 'P'])->orderByDesc('jurnal_id')->get();
 
         return ['draft' => $rows->firstWhere('status', 'D'), 'sah' => $rows->firstWhere('status', 'P')];
@@ -165,8 +183,8 @@ class SaldoAwal
 
     private function wajibPeriodeBuka(int $tahun): void
     {
-        self::wajibTahunPertama($tahun);
-        $periode = DB::table('sikeumst_periodes')->where('periode', self::periodeAwal($tahun))->lockForUpdate()->first();
+        self::wajibTahunPertama($tahun, $this->entitas);
+        $periode = DB::table('sikeumst_periodes')->where('entitas', $this->entitas)->where('periode', self::periodeAwal($tahun))->lockForUpdate()->first();
         if (!$periode) {
             throw new RuntimeException("Tahun buku {$tahun} belum dibuka — buka di Tarik Data SIRUS.");
         }
@@ -194,7 +212,7 @@ class SaldoAwal
     {
         $akunList = DB::table('sikeumst_akuns as a')->join('sikeumst_akun_kelompoks as k', 'k.kelompok_id', '=', 'a.kelompok_id')
             ->whereIn('a.akun_id', array_map('strval', array_keys($isian)))->get(['a.akun_id', 'a.tipe', 'a.aktif', 'k.jenis_laporan'])->keyBy('akun_id');
-        $akunBerjalan = self::akunLaba()['berjalan'];
+        $akunBerjalan = self::akunLaba($this->entitas)['berjalan'];
         foreach ($isian as $akunId => $baris) {
             $akunId = (string) $akunId;
             $akun = $akunList[$akunId] ?? null;
@@ -236,7 +254,7 @@ class SaldoAwal
             }
             $this->hitungTotal($jurnalId);
             if ($berubah !== []) {
-                BaganAkun::catatAudit('UBAH_SALDO_AWAL', 'SIKEUTXN_JURNAL_HDRS', (string) $jurnalId, null, ['tahun' => $tahun, 'akun' => $berubah]);
+                BaganAkun::catatAudit('UBAH_SALDO_AWAL', 'SIKEUTXN_JURNAL_HDRS', Entitas::kunciAudit($this->entitas, (string) $jurnalId), null, ['tahun' => $tahun, 'akun' => $berubah]);
             }
 
             return count($berubah);
@@ -246,7 +264,7 @@ class SaldoAwal
     /** Saldo awal yang diteruskan otomatis (tahun setelah tahun pertama): saldo Neraca per 1 Januari dari buku besar. */
     public function diteruskan(int $tahun): array
     {
-        $hasil = LaporanKeuangan::saldoAkhirPerAkun(self::periodeAwal($tahun), true);
+        $hasil = LaporanKeuangan::saldoAkhirPerAkun(self::periodeAwal($tahun), true, $this->entitas);
 
         return ['saldo' => array_filter($hasil['saldo'], fn ($nilai) => round((float) $nilai, 2) != 0.0), 'laba_tahun_lalu' => $hasil['laba_tahun_lalu']];
     }
@@ -256,15 +274,16 @@ class SaldoAwal
     {
         return DB::transaction(function () use ($tahun, $userId, $keterangan) {
             $this->wajibPeriodeBuka($tahun);
-            $draftLama = DB::table('sikeutxn_jurnal_hdrs')->where('sumber', self::SUMBER)
+            $draftLama = $this->jurnalHdrs()->where('sumber', self::SUMBER)
                 ->where('periode', self::periodeAwal($tahun))->where('status', 'D')->pluck('jurnal_id');
             if ($draftLama->isNotEmpty()) {
                 DB::table('sikeutxn_jurnal_dtls')->whereIn('jurnal_id', $draftLama)->delete();
                 DB::table('sikeutxn_jurnal_hdrs')->whereIn('jurnal_id', $draftLama)->delete();
             }
-            $urutNomor = 1 + DB::table('sikeutxn_jurnal_hdrs')->where('sumber', self::SUMBER)->where('periode', self::periodeAwal($tahun))->count();
+            $urutNomor = 1 + $this->jurnalHdrs()->where('sumber', self::SUMBER)->where('periode', self::periodeAwal($tahun))->count();
 
             return (int) DB::table('sikeutxn_jurnal_hdrs')->insertGetId([
+                'entitas' => $this->entitas,
                 'no_jurnal' => sprintf('SA-%04d-%02d', $tahun, $urutNomor),
                 'periode' => self::periodeAwal($tahun),
                 'tanggal' => sprintf('%04d-01-01', $tahun),
@@ -350,7 +369,7 @@ class SaldoAwal
                 throw new RuntimeException('Draft saldo awal kosong.');
             }
             $sekarang = now();
-            $sahLama = DB::table('sikeutxn_jurnal_hdrs')->where('sumber', self::SUMBER)->where('periode', self::periodeAwal($tahun))
+            $sahLama = $this->jurnalHdrs()->where('sumber', self::SUMBER)->where('periode', self::periodeAwal($tahun))
                 ->where('status', 'P')->pluck('jurnal_id');
             if ($sahLama->isNotEmpty()) {
                 DB::table('sikeutxn_jurnal_hdrs')->whereIn('jurnal_id', $sahLama)->update([

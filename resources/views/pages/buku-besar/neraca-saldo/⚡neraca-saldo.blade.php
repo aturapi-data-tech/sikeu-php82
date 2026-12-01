@@ -1,6 +1,8 @@
 <?php
 
 use Livewire\Component;
+use Livewire\Attributes\Locked;
+use App\Support\Entitas;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Url;
 use Illuminate\Support\Facades\DB;
@@ -14,6 +16,10 @@ use App\Support\SnapshotJurnal;
  * sebelum periode dikunci. Hitungan di App\Support\BukuBesar::neracaSaldo.
  */
 new class extends Component {
+    /** Entitas pembukuan halaman ini (RS / KLINIK) — disalin dari sesi saat mount, dikunci supaya aksi tak berbelok. */
+    #[Locked]
+    public string $entitas = '';
+
     #[Url(as: 'periode', except: '')]
     public string $periode = '';
 
@@ -49,9 +55,10 @@ new class extends Component {
 
     public function mount(): void
     {
+        $this->entitas = Entitas::aktif();
         if (!SnapshotJurnal::periodeValid($this->periode)) {
-            $this->periode = (string) (DB::table('sikeumst_periodes')->whereNotNull('snap_id_sah')->max('periode')
-                ?? DB::table('sikeumst_periodes')->max('periode') ?? now()->format('Ym'));
+            $this->periode = (string) (DB::table('sikeumst_periodes')->where('entitas', $this->entitas)->whereNotNull('snap_id_sah')->max('periode')
+                ?? DB::table('sikeumst_periodes')->where('entitas', $this->entitas)->max('periode') ?? now()->format('Ym'));
         }
     }
 
@@ -63,13 +70,13 @@ new class extends Component {
     #[Computed]
     public function periodeList(): array
     {
-        return DB::table('sikeumst_periodes')->orderByDesc('periode')->pluck('status', 'periode')->all();
+        return DB::table('sikeumst_periodes')->where('entitas', $this->entitas)->orderByDesc('periode')->pluck('status', 'periode')->all();
     }
 
     #[Computed]
     public function hasil(): array
     {
-        return (new BukuBesar())->neracaSaldo($this->periode);
+        return (new BukuBesar($this->entitas))->neracaSaldo($this->periode);
     }
 
     #[Computed]
@@ -117,7 +124,7 @@ new class extends Component {
     #[Computed]
     public function periodeBuka(): bool
     {
-        return DB::table('sikeumst_periodes')->where('periode', $this->periode)->where('status', BukuBesar::STATUS_BUKA)->exists();
+        return DB::table('sikeumst_periodes')->where('entitas', $this->entitas)->where('periode', $this->periode)->where('status', BukuBesar::STATUS_BUKA)->exists();
     }
 };
 ?>
@@ -127,6 +134,8 @@ new class extends Component {
     <x-page-title
         title="Neraca Saldo"
         subtitle="Saldo awal, mutasi & saldo akhir tiap akun per periode — dari jurnal yang sudah diposting" />
+
+    <x-pilih-entitas :entitas="$entitas" />
 
     <div class="w-full h-[calc(100vh-5rem)] flex flex-col bg-surface-soft dark:bg-gray-900">
         <div class="flex flex-col flex-1 min-h-0 px-6 pt-2 pb-6">
@@ -290,6 +299,6 @@ new class extends Component {
             </p>
         </div>
     </div>
-    <livewire:pages::buku-besar.mutasi-akun.mutasi-akun-modal wire:key="mutasi-akun-modal" />
+    <livewire:pages::buku-besar.mutasi-akun.mutasi-akun-modal :entitas="$entitas" wire:key="mutasi-akun-modal-{{ $entitas }}" />
 </div>
 

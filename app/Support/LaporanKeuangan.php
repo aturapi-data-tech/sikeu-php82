@@ -14,6 +14,7 @@ use RuntimeException;
  *   Baris R : rumus "[KODE]+[KODE]-[KODE]" atas nilai yang SUDAH ditampilkan; hanya boleh merujuk baris di atasnya.
  *   Baris J : judul, tanpa nilai.
  *
+ * PER ENTITAS: angka hanya dari jurnal entitas yang diminta (RS / KLINIK) — buku terpisah; template dipakai bersama.
  * Angka hanya dari jurnal berstatus P. Pemeriksaan bawaan: akun Detail yang tak tertampung (yatim) atau terhitung
  * di lebih dari satu baris (dobel) dilaporkan, supaya tidak ada angka yang hilang / ganda diam-diam.
  */
@@ -81,16 +82,16 @@ class LaporanKeuangan
      * Mutasi akun Detail dalam rentang periode (jurnal P; jurnal penutup tidak ikut — laba rugi tahun itu tetap utuh).
      * @return array<string, array{debit: float, kredit: float}>
      */
-    public static function mutasiPerAkun(string $periodeDari, string $periodeSampai): array
+    public static function mutasiPerAkun(string $entitas, string $periodeDari, string $periodeSampai): array
     {
         $hasilList = [];
         $rows = DB::select(
             "SELECT d.akun_id, NVL(SUM(d.debit), 0) AS debit, NVL(SUM(d.kredit), 0) AS kredit
                FROM sikeutxn_jurnal_dtls d
                JOIN sikeutxn_jurnal_hdrs h ON h.jurnal_id = d.jurnal_id
-              WHERE h.status = 'P' AND h.periode >= ? AND h.periode <= ? AND h.sumber NOT IN ('SALDO_AWAL', '" . BukuBesar::SUMBER_PENUTUP . "')
+              WHERE h.entitas = ? AND h.status = 'P' AND h.periode >= ? AND h.periode <= ? AND h.sumber NOT IN ('SALDO_AWAL', '" . BukuBesar::SUMBER_PENUTUP . "')
               GROUP BY d.akun_id",
-            [$periodeDari, $periodeSampai]
+            [Entitas::wajib($entitas), $periodeDari, $periodeSampai]
         );
         foreach ($rows as $row) {
             $hasilList[(string) $row->akun_id] = ['debit' => round((float) $row->debit, 2), 'kredit' => round((float) $row->kredit, 2)];
@@ -254,7 +255,7 @@ class LaporanKeuangan
      * Laporan Laba Rugi untuk satu periode: kolom bulan berjalan & Januari s/d periode.
      * @return array{template: ?object, baris: array, kolom: array, pemeriksaan: array}
      */
-    public static function labaRugi(string $periode, ?int $lapId = null): array
+    public static function labaRugi(string $entitas, string $periode, ?int $lapId = null): array
     {
         $template = self::template(self::JENIS_LABARUGI, $lapId);
         if (!$template) {
@@ -270,7 +271,7 @@ class LaporanKeuangan
         $nilaiPerKolom = [];
         foreach ($kolomList as $kunci => $kolom) {
             $nilaiPerKolom[$kunci] = [];
-            foreach (self::mutasiPerAkun($kolom['dari'], $kolom['sampai']) as $akunId => $mutasi) {
+            foreach (self::mutasiPerAkun($entitas, $kolom['dari'], $kolom['sampai']) as $akunId => $mutasi) {
                 $bersih = round($mutasi['debit'] - $mutasi['kredit'], 2);
                 $nilaiPerKolom[$kunci][$akunId] = ['D' => $mutasi['debit'], 'K' => $mutasi['kredit'], 'M' => $bersih, 'S' => $bersih];
             }
@@ -304,14 +305,14 @@ class LaporanKeuangan
      * (akun Laba Rugi = sejak Januari). Laba tahun lalu yang belum ditutup buku dimasukkan ke akun laba ditahan.
      * @return array{saldo: array<string, float>, laba_tahun_lalu: float}
      */
-    public static function saldoAkhirPerAkun(string $periode, bool $hanyaSaldoAwal = false): array
+    public static function saldoAkhirPerAkun(string $periode, bool $hanyaSaldoAwal, string $entitas): array
     {
-        $neracaSaldo = (new BukuBesar())->neracaSaldo($periode);
+        $neracaSaldo = (new BukuBesar(Entitas::wajib($entitas)))->neracaSaldo($periode);
         $saldoList = [];
         foreach ($neracaSaldo['akun'] as $akun) {
             $saldoList[$akun['akun_id']] = $hanyaSaldoAwal ? $akun['awal'] : $akun['akhir'];
         }
-        $akunDitahan = Pengaturan::ambil('akun.laba_ditahan');
+        $akunDitahan = SaldoAwal::akunLaba($entitas)['ditahan'];
         if ($neracaSaldo['laba_tahun_lalu'] != 0.0 && $akunDitahan !== '') {
             $saldoList[$akunDitahan] = round(($saldoList[$akunDitahan] ?? 0) - $neracaSaldo['laba_tahun_lalu'], 2);
         }
@@ -323,7 +324,7 @@ class LaporanKeuangan
      * Neraca (Laporan Posisi Keuangan) per akhir periode, pembanding = 1 Januari tahun itu (saldo awal sah).
      * @return array{template: ?object, baris: array, kolom: array, pemeriksaan: array}
      */
-    public static function neraca(string $periode, ?int $lapId = null): array
+    public static function neraca(string $entitas, string $periode, ?int $lapId = null): array
     {
         $template = self::template(self::JENIS_NERACA, $lapId);
         if (!$template) {
@@ -335,7 +336,7 @@ class LaporanKeuangan
             'awal' => ['judul' => '31 Desember ' . ((int) substr($periode, 0, 4) - 1), 'sub' => 'posisi awal tahun (saldo awal 1 Januari ' . substr($periode, 0, 4) . ')'],
             'akhir' => ['judul' => self::tanggalAkhir($periode), 'sub' => 'posisi akhir bulan ini'],
         ];
-        $sumberSaldo = ['akhir' => self::saldoAkhirPerAkun($periode), 'awal' => self::saldoAkhirPerAkun($periodeAwal, true)];
+        $sumberSaldo = ['akhir' => self::saldoAkhirPerAkun($periode, false, $entitas), 'awal' => self::saldoAkhirPerAkun($periodeAwal, true, $entitas)];
 
         $nilaiPerKolom = [];
         foreach ($sumberSaldo as $kunci => $hasilSaldo) {

@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\PilihEntitasController;
 use App\Http\Controllers\ProfileController;
 use Illuminate\Support\Facades\Route;
 
@@ -69,6 +70,8 @@ Route::middleware(['auth', 'menu'])->group(function () {
 });
 
 Route::middleware('auth')->group(function () {
+    // Pemilih entitas pembukuan (RS / KLINIK) — buku terpisah, lihat App\Support\Entitas.
+    Route::get('/entitas/{kode}', PilihEntitasController::class)->where('kode', '[A-Za-z0-9_]+')->name('entitas.pilih');
     Route::get('/profile', [ProfileController::class, 'edit'])->name('profile.edit');
     Route::patch('/profile', [ProfileController::class, 'update'])->name('profile.update');
     Route::delete('/profile', [ProfileController::class, 'destroy'])->name('profile.destroy');

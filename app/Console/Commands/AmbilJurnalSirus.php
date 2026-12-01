@@ -2,20 +2,23 @@
 
 namespace App\Console\Commands;
 
+use App\Support\Entitas;
 use App\Support\SnapshotJurnal;
 use Illuminate\Console\Command;
 
 /**
- * Ambil snapshot jurnal SIRUS satu periode dari baris perintah — untuk cutoff terjadwal (cron) atau periode besar.
- * Mesin sama dengan layar Pembukuan > Tarik Data SIRUS (App\Support\SnapshotJurnal). Versi berstatus Proses dilanjutkan.
+ * Ambil snapshot jurnal SUMBER satu periode dari baris perintah — untuk cutoff terjadwal (cron) atau periode besar.
+ * Mesin sama dengan layar Pembukuan > Tarik Data (App\Support\SnapshotJurnal). Versi berstatus Proses dilanjutkan.
+ * Entitas menentukan sumbernya (RS → SIRUS, KLINIK → SIKLIK); bawaan RS.
  *
  *   php artisan sikeu:ambil-jurnal 202610
+ *   php artisan sikeu:ambil-jurnal 202610 --entitas=KLINIK
  */
 class AmbilJurnalSirus extends Command
 {
-    protected $signature = 'sikeu:ambil-jurnal {periode : Periode YYYYMM}';
+    protected $signature = 'sikeu:ambil-jurnal {periode : Periode YYYYMM} {--entitas=RS : Entitas pembukuan (RS / KLINIK)}';
 
-    protected $description = 'Ambil jurnal SIRUS satu periode sebagai snapshot versi baru (cutoff)';
+    protected $description = 'Ambil jurnal sumber (SIRUS / SIKLIK) satu periode sebagai snapshot versi baru (cutoff) per entitas';
 
     public function handle(): int
     {
@@ -25,9 +28,15 @@ class AmbilJurnalSirus extends Command
             return self::FAILURE;
         }
 
+        $entitas = strtoupper((string) $this->option('entitas'));
+        if (!Entitas::ada($entitas)) {
+            $this->error('Entitas tidak dikenal. Pilihan: ' . implode(', ', array_keys(Entitas::daftar())) . '.');
+            return self::FAILURE;
+        }
+
         $snapshotJurnal = new SnapshotJurnal();
-        $snapId = $snapshotJurnal->mulai($periode, null);
-        $this->info("Snapshot #{$snapId} periode {$periode} dimulai.");
+        $snapId = $snapshotJurnal->mulai($entitas, $periode, null);
+        $this->info("Snapshot #{$snapId} entitas {$entitas} (" . Entitas::labelSumber($entitas) . ") periode {$periode} dimulai.");
 
         do {
             $kemajuan = $snapshotJurnal->prosesBerikut($snapId, 30);

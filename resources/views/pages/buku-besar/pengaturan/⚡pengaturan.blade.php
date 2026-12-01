@@ -1,6 +1,8 @@
 <?php
 
 use Livewire\Component;
+use Livewire\Attributes\Locked;
+use App\Support\Entitas;
 use Livewire\Attributes\Computed;
 use Illuminate\Support\Facades\DB;
 use App\Support\BaganAkun;
@@ -20,6 +22,10 @@ use App\Support\SnapshotJurnal;
  * Lanjutannya: Saldo Awal (tahun pertama) → Tarik Data SIRUS.
  */
 new class extends Component {
+    /** Entitas pembukuan halaman ini (RS / KLINIK) — disalin dari sesi saat mount, dikunci supaya aksi tak berbelok. */
+    #[Locked]
+    public string $entitas = '';
+
     /** Jendela Reset Tahun */
     public ?int $tahunReset = null;
     public string $alasanReset = '';
@@ -38,7 +44,8 @@ new class extends Component {
 
     public function mount(): void
     {
-        $akunLaba = SaldoAwal::akunLaba();
+        $this->entitas = Entitas::aktif();
+        $akunLaba = SaldoAwal::akunLaba($this->entitas);
         $this->akunLabaDitahan = $akunLaba['ditahan'];
         $this->akunLabaBerjalan = $akunLaba['berjalan'];
     }
@@ -46,22 +53,22 @@ new class extends Component {
     #[Computed]
     public function tahunMulai(): int
     {
-        return SaldoAwal::tahunMulai();
+        return SaldoAwal::tahunMulai($this->entitas);
     }
 
     /** Tahun buku sejak tahun pertama sampai tahun terakhir yang dibuka (minimal tahun ini). */
     #[Computed]
     public function tahunList(): array
     {
-        $statusTahun = DB::table('sikeumst_tahun_bukus')->pluck('status', 'tahun');
-        $ringkasan = DB::table('sikeumst_periodes')
+        $statusTahun = DB::table('sikeumst_tahun_bukus')->where('entitas', $this->entitas)->pluck('status', 'tahun');
+        $ringkasan = DB::table('sikeumst_periodes')->where('entitas', $this->entitas)
             ->selectRaw("SUBSTR(periode, 1, 4) AS tahun, COUNT(*) AS jumlah,
                 SUM(CASE WHEN status IN ('K', 'T') THEN 1 ELSE 0 END) AS terkunci,
                 SUM(CASE WHEN snap_id_sah IS NOT NULL THEN 1 ELSE 0 END) AS diposting")
             ->groupByRaw('SUBSTR(periode, 1, 4)')->get()->keyBy('tahun');
         // jurnal aktif per tahun (posting/draft apa pun, atau jurnal non-SIRUS termasuk yang dibatalkan) → Reset, bukan Hapus
-        $jurnalAktif = DB::table('sikeutxn_jurnal_hdrs')
-            ->where(fn ($subQuery) => $subQuery->whereIn('status', ['P', 'D'])->orWhere('sumber', '<>', BukuBesar::SUMBER_SIRUS))
+        $jurnalAktif = DB::table('sikeutxn_jurnal_hdrs')->where('entitas', $this->entitas)
+            ->where(fn ($subQuery) => $subQuery->whereIn('status', ['P', 'D'])->orWhere('sumber', '<>', Entitas::sumberJurnal($this->entitas)))
             ->selectRaw('SUBSTR(periode, 1, 4) AS tahun, COUNT(*) AS jumlah')->groupByRaw('SUBSTR(periode, 1, 4)')->pluck('jumlah', 'tahun');
         $tahunAkhir = max((int) now()->format('Y'), $this->tahunMulai, ...$ringkasan->keys()->map(fn ($tahun) => (int) $tahun)->all());
         $rows = [];
@@ -78,7 +85,7 @@ new class extends Component {
     #[Computed]
     public function giliranKunci(): array
     {
-        return BukuBesar::giliranKunci();
+        return BukuBesar::giliranKunci($this->entitas);
     }
 
     #[Computed]
@@ -99,7 +106,7 @@ new class extends Component {
     {
         abort_unless(auth()->user()?->can('periode.kunci'), 403);
         try {
-            (new BukuBesar())->bukaTahun($tahun, auth()->id());
+            (new BukuBesar($this->entitas))->bukaTahun($tahun, auth()->id());
             $this->dispatch('toast', type: 'success', message: "Tahun buku {$tahun} dibuka (12 periode).");
         } catch (\Throwable $exception) {
             $this->dispatch('toast', type: 'error', message: $exception->getMessage());
@@ -111,8 +118,8 @@ new class extends Component {
     {
         abort_unless(auth()->user()?->can('tutupBuku.jalankan'), 403);
         try {
-            (new BukuBesar())->hapusTahunBuku($tahun, auth()->id());
-            $this->dispatch('toast', type: 'success', message: "Tahun buku {$tahun} dihapus — kembali Belum dibuka. Hasil tarikan SIRUS tetap tersimpan.");
+            (new BukuBesar($this->entitas))->hapusTahunBuku($tahun, auth()->id());
+            $this->dispatch('toast', type: 'success', message: "Tahun buku {$tahun} dihapus — kembali Belum dibuka. Hasil tarikan " . Entitas::labelSumber($this->entitas) . " tetap tersimpan.");
         } catch (\Throwable $exception) {
             $this->dispatch('toast', type: 'error', message: $exception->getMessage());
         }
@@ -132,7 +139,7 @@ new class extends Component {
     #[Computed]
     public function dampakReset(): ?array
     {
-        return $this->tahunReset ? (new BukuBesar())->dampakResetTahun($this->tahunReset) : null;
+        return $this->tahunReset ? (new BukuBesar($this->entitas))->dampakResetTahun($this->tahunReset) : null;
     }
 
     public function resetTahun(): void
@@ -140,7 +147,7 @@ new class extends Component {
         abort_unless(auth()->user()?->can('tutupBuku.jalankan'), 403);
         $this->resetValidation();
         try {
-            $hasil = (new BukuBesar())->resetTahun((int) $this->tahunReset, $this->alasanReset, auth()->id());
+            $hasil = (new BukuBesar($this->entitas))->resetTahun((int) $this->tahunReset, $this->alasanReset, auth()->id());
         } catch (\Throwable $exception) {
             $this->addError('alasanReset', $exception->getMessage());
             return;
@@ -178,7 +185,7 @@ new class extends Component {
         if (!$this->tahunTutup) {
             return null;
         }
-        $bukuBesar = new BukuBesar();
+        $bukuBesar = new BukuBesar($this->entitas);
 
         return $this->batalTutup ? $bukuBesar->dampakBatalTutupBuku($this->tahunTutup) : $bukuBesar->dampakTutupBuku($this->tahunTutup);
     }
@@ -187,7 +194,7 @@ new class extends Component {
     {
         abort_unless(auth()->user()?->can('tutupBuku.jalankan'), 403);
         try {
-            $hasil = (new BukuBesar())->tutupBuku((int) $this->tahunTutup, auth()->id());
+            $hasil = (new BukuBesar($this->entitas))->tutupBuku((int) $this->tahunTutup, auth()->id());
         } catch (\Throwable $exception) {
             $this->dispatch('toast', type: 'error', message: $exception->getMessage());
             unset($this->dampakTutup);
@@ -204,7 +211,7 @@ new class extends Component {
         abort_unless(auth()->user()?->can('tutupBuku.jalankan'), 403);
         $this->resetValidation();
         try {
-            $hasil = (new BukuBesar())->batalTutupBuku((int) $this->tahunTutup, $this->alasanBatalTutup, auth()->id());
+            $hasil = (new BukuBesar($this->entitas))->batalTutupBuku((int) $this->tahunTutup, $this->alasanBatalTutup, auth()->id());
         } catch (\Throwable $exception) {
             $this->addError('alasanBatalTutup', $exception->getMessage());
             return;
@@ -235,7 +242,7 @@ new class extends Component {
     #[Computed]
     public function dampakSetUlang(): ?array
     {
-        return preg_match('/^\d{4}$/', trim($this->tahunBaru)) ? SaldoAwal::dampakSetUlang((int) trim($this->tahunBaru)) : null;
+        return preg_match('/^\d{4}$/', trim($this->tahunBaru)) ? SaldoAwal::dampakSetUlang((int) trim($this->tahunBaru), $this->entitas) : null;
     }
 
     public function setUlang(): void
@@ -247,12 +254,12 @@ new class extends Component {
             return;
         }
         try {
-            $hasil = SaldoAwal::setUlangTahunMulai((int) trim($this->tahunBaru), $this->alasanSetUlang, auth()->id());
+            $hasil = SaldoAwal::setUlangTahunMulai((int) trim($this->tahunBaru), $this->alasanSetUlang, auth()->id(), $this->entitas);
         } catch (\Throwable $exception) {
             $this->addError('alasanSetUlang', $exception->getMessage());
             return;
         }
-        $tahunBaru = SaldoAwal::tahunMulai();
+        $tahunBaru = SaldoAwal::tahunMulai($this->entitas);
         $this->dispatch('toast', type: 'success', message: "Tahun pertama SIKEU sekarang {$tahunBaru}."
             . ($hasil['saldo_awal'] !== [] ? ' Saldo awal dibatalkan: ' . implode(', ', $hasil['saldo_awal']) . '.' : '')
             . ($hasil['jurnal_dibatalkan'] > 0 ? " {$hasil['jurnal_dibatalkan']} jurnal posting dibatalkan." : '')
@@ -283,10 +290,10 @@ new class extends Component {
             $this->dispatch('toast', type: 'error', message: 'Akun laba ditahan dan laba berjalan harus berbeda.');
             return;
         }
-        $lama = SaldoAwal::akunLaba();
-        Pengaturan::simpan('akun.laba_ditahan', $this->akunLabaDitahan);
-        Pengaturan::simpan('akun.laba_berjalan', $this->akunLabaBerjalan);
-        BaganAkun::catatAudit('UBAH', 'SIKEUMST_PENGATURANS', 'akun.laba', $lama, SaldoAwal::akunLaba());
+        $lama = SaldoAwal::akunLaba($this->entitas);
+        Pengaturan::simpan(Entitas::kunciPengaturan('akun.laba_ditahan', $this->entitas), $this->akunLabaDitahan);
+        Pengaturan::simpan(Entitas::kunciPengaturan('akun.laba_berjalan', $this->entitas), $this->akunLabaBerjalan);
+        BaganAkun::catatAudit('UBAH', 'SIKEUMST_PENGATURANS', Entitas::kunciAudit($this->entitas, 'akun.laba'), $lama, SaldoAwal::akunLaba($this->entitas));
         $this->dispatch('toast', type: 'success', message: 'Akun saldo laba disimpan.');
     }
 };
@@ -294,7 +301,9 @@ new class extends Component {
 
 <div>
     <x-page-title title="Pengaturan Pembukuan"
-        subtitle="Langkah pertama: tahun pertama SIKEU, tahun buku, dan akun saldo laba — lanjutkan ke Saldo Awal lalu Tarik Data SIRUS" />
+        subtitle="Langkah pertama: tahun pertama SIKEU, tahun buku, dan akun saldo laba — lanjutkan ke Saldo Awal lalu Tarik Data {{ \App\Support\Entitas::labelSumber($entitas) }}" />
+
+    <x-pilih-entitas :entitas="$entitas" />
 
     <div class="w-full min-h-[calc(100vh-5rem)] bg-surface-soft dark:bg-gray-900">
         <div class="max-w-5xl px-6 pt-2 pb-6 space-y-4">
@@ -352,7 +361,7 @@ new class extends Component {
                                                 @if ($row['tahun'] === $this->tahunMulai)
                                                     <x-outline-button type="button" kecil x-on:click="Livewire.navigate('{{ route('buku-besar.saldo-awal', ['tahun' => $row['tahun']]) }}')"><x-ikon nama="lihat" /> Saldo Awal</x-outline-button>
                                                 @endif
-                                                <x-outline-button type="button" kecil x-on:click="Livewire.navigate('{{ route('buku-besar.periode', ['tahun' => $row['tahun']]) }}')"><x-ikon nama="lihat" /> Tarik Data SIRUS</x-outline-button>
+                                                <x-outline-button type="button" kecil x-on:click="Livewire.navigate('{{ route('buku-besar.periode', ['tahun' => $row['tahun']]) }}')"><x-ikon nama="lihat" /> Tarik Data {{ \App\Support\Entitas::labelSumber($entitas) }}</x-outline-button>
                                                 @can('tutupBuku.jalankan')
                                                     @if ($row['tutup_buku'])
                                                         <x-warning-button type="button" kecil wire:click="bukaTutupBuku({{ $row['tahun'] }}, true)"><x-ikon nama="buka-kunci" /> Batal Tutup Buku</x-warning-button>
@@ -362,7 +371,7 @@ new class extends Component {
                                                         <x-warning-button type="button" kecil wire:click="bukaReset({{ $row['tahun'] }})"><x-ikon nama="muat-ulang" /> Reset Tahun</x-warning-button>
                                                     @elseif ($row['terkunci'] === 0)
                                                         <x-confirm-button variant="danger-soft" action="hapusTahun({{ $row['tahun'] }})" title="Hapus Tahun Buku {{ $row['tahun'] }}"
-                                                            message="Tahun {{ $row['tahun'] }} belum dipakai. Ke-12 periodenya dihapus dan kembali Belum dibuka; hasil tarikan SIRUS tetap tersimpan.">
+                                                            message="Tahun {{ $row['tahun'] }} belum dipakai. Ke-12 periodenya dihapus dan kembali Belum dibuka; hasil tarikan {{ \App\Support\Entitas::labelSumber($entitas) }} tetap tersimpan.">
                                                             <x-ikon nama="hapus" /> Hapus Tahun Buku
                                                         </x-confirm-button>
                                                     @endif
@@ -411,7 +420,7 @@ new class extends Component {
         <div class="flex flex-col">
             <x-modul-dokumen.header judul="Reset Tahun {{ $tahunReset }}"
                 ikon="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" tutupAlpine="$wire.tutupReset()">
-                Mengulang pembukuan satu tahun: posting dilepas, hasil tarikan SIRUS tetap — tinggal Sahkan lagi.
+                Mengulang pembukuan satu tahun: posting dilepas, hasil tarikan {{ \App\Support\Entitas::labelSumber($entitas) }} tetap — tinggal Sahkan lagi.
             </x-modul-dokumen.header>
             <div class="p-5 space-y-4 text-sm bg-canvas text-body dark:bg-gray-900 dark:text-gray-300">
                 @php $dampakReset = $this->dampakReset; @endphp
@@ -420,9 +429,9 @@ new class extends Component {
                         <div role="alert" class="flex gap-2 px-3 py-2 rounded-lg bg-danger-soft text-fg-danger-strong"><x-ikon-peringatan /><p>{{ $dampakReset['galat'] }}</p></div>
                     @else
                         <ul class="p-3 pl-8 space-y-1 border list-disc rounded-xl border-hairline dark:border-gray-700">
-                            <li><b>{{ count($dampakReset['periode_posting']) }} bulan</b> dilepas postingnya ({{ $dampakReset['jurnal_sirus'] }} jurnal SIRUS dibatalkan){{ $dampakReset['periode_posting'] !== [] ? ': ' . implode(', ', array_map(fn ($periode) => SnapshotJurnal::labelPeriode($periode), $dampakReset['periode_posting'])) : '' }}.</li>
+                            <li><b>{{ count($dampakReset['periode_posting']) }} bulan</b> dilepas postingnya ({{ $dampakReset['jurnal_sirus'] }} jurnal {{ \App\Support\Entitas::labelSumber($entitas) }} dibatalkan){{ $dampakReset['periode_posting'] !== [] ? ': ' . implode(', ', array_map(fn ($periode) => SnapshotJurnal::labelPeriode($periode), $dampakReset['periode_posting'])) : '' }}.</li>
                             <li><b>{{ $dampakReset['jurnal_umum'] }} jurnal umum</b> terposting dikembalikan jadi <b>draft</b> — tidak hilang, bisa diposting lagi.</li>
-                            <li>Saldo awal tidak disentuh; hasil tarikan SIRUS tetap tersimpan.</li>
+                            <li>Saldo awal tidak disentuh; hasil tarikan {{ \App\Support\Entitas::labelSumber($entitas) }} tetap tersimpan.</li>
                         </ul>
                     @endif
                 @endif

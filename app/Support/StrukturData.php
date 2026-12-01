@@ -13,20 +13,20 @@ final class StrukturData
 {
     /** Pengelompokan tabel per bagian program (urutan = urutan kolom di gambar). Tabel di luar daftar → "Lainnya". */
     public const KELOMPOK = [
-        'Bagan Akun & Peta SIRUS' => [
-            'ket' => 'Akun SIKEU, kelompoknya, dan pasangan akun SIRUS → SIKEU',
-            'tabel' => ['SIKEUMST_AKUN_KELOMPOKS', 'SIKEUMST_AKUNS', 'SIKEUMST_PETA_AKUN_SIRUS'],
+        'Bagan Akun & Peta Sumber' => [
+            'ket' => 'Akun SIKEU (dipakai bersama), kelompoknya, entitas (RS/KLINIK) dan pasangan akun sumber → SIKEU per entitas',
+            'tabel' => ['SIKEUMST_ENTITAS', 'SIKEUMST_AKUN_KELOMPOKS', 'SIKEUMST_AKUNS', 'SIKEUMST_PETA_AKUN_SIRUS'],
         ],
-        'Tarikan SIRUS (versi)' => [
-            'ket' => 'Salinan jurnal SIRUS per bulan per versi; dibandingkan lewat Bandingkan Versi',
+        'Tarikan Sumber (versi)' => [
+            'ket' => 'Salinan jurnal SIRUS / SIKLIK per entitas per bulan per versi; dibandingkan lewat Bandingkan Versi',
             'tabel' => ['SIKEUTXN_SNAP_HDRS', 'SIKEUTXN_SNAP_CABANGS', 'SIKEUTXN_SNAP_DTLS'],
         ],
         'Tahun & Periode' => [
-            'ket' => 'Tahun buku, 12 periode per tahun (Buka/Kunci), saldo akun saat dikunci',
+            'ket' => 'Tahun buku, 12 periode per tahun (Buka/Kunci), saldo akun saat dikunci — semuanya per entitas',
             'tabel' => ['SIKEUMST_TAHUN_BUKUS', 'SIKEUMST_PERIODES', 'SIKEUTXN_SALDO_AKUNS'],
         ],
         'Jurnal (Buku Besar)' => [
-            'ket' => 'Semua jurnal: SIRUS (posting), MANUAL (Jurnal Umum), SALDO_AWAL',
+            'ket' => 'Semua jurnal per entitas: SIRUS / SIKLIK (posting), MANUAL (Jurnal Umum), SALDO_AWAL, PENUTUP',
             'tabel' => ['SIKEUTXN_JURNAL_HDRS', 'SIKEUTXN_JURNAL_DTLS'],
         ],
         'Susunan Laporan' => [
