@@ -340,6 +340,12 @@ new class extends Component {
                                 </x-outline-button>
                             @endcan
                         @endif
+                        @can('akun.kelola')
+                            <x-outline-button type="button" wire:click="$dispatch('peta-akun-cabang.open')"
+                                title="Pecah satu akun sumber menurut awalan label transaksinya (mis. 4101 + RJ OBAT → Penjualan Obat)">
+                                Peta per Label Cabang
+                            </x-outline-button>
+                        @endcan
                         <x-toolbar-refresh-reset :label="null" />
                     </div>
                 </div>
@@ -518,6 +524,10 @@ new class extends Component {
                     </div>
                 </x-modal>
             @endif
+
+            @can('akun.kelola')
+                <livewire:pages::master.peta-akun.peta-akun-cabang :entitas="$entitas" wire:key="peta-akun-cabang-{{ $entitas }}" />
+            @endcan
 
             @can('akun.kelola')
                 <livewire:pages::master.peta-akun.peta-akun-actions :entitas="$entitas" wire:key="peta-akun-actions-{{ $entitas }}" />

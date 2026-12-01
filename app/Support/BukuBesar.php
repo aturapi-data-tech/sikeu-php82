@@ -319,7 +319,17 @@ class BukuBesar
             [$snapId, $snapId, $this->entitas]
         );
 
-        return array_map(fn ($row) => (string) $row->acc, $rows);
+        $belum = array_map(fn ($row) => (string) $row->acc, $rows);
+
+        // Pengecualian per label cabang (PetaAkunCabang) yang tujuannya sudah tidak Detail aktif.
+        $cabangSalah = DB::select(
+            "SELECT DISTINCT c.acc_id_sirus || ' [' || c.pola_label || ']' AS acc
+               FROM sikeumst_peta_akun_cabangs c LEFT JOIN sikeumst_akuns a ON a.akun_id = c.akun_id
+              WHERE c.entitas = ? AND (a.akun_id IS NULL OR a.tipe <> 'D' OR a.aktif <> '1')",
+            [$this->entitas]
+        );
+
+        return [...$belum, ...array_map(fn ($row) => (string) $row->acc, $cabangSalah)];
     }
 
     /**
@@ -482,16 +492,18 @@ class BukuBesar
                     DB::insert(
                         "INSERT INTO sikeutxn_jurnal_dtls (jurnal_id, urut, akun_id, akun_lawan_id, {$kolomIsi}, {$kolomNol}, cabang_kunci, keterangan)
                          SELECT ?, ? + ROWNUM, akun_id, akun_lawan_id, nilai, 0, cabang_kunci, keterangan FROM (
-                            SELECT pa.akun_id, pl.akun_id AS akun_lawan_id, d.cabang_kunci, SUM(d.{$kolomSirus}) AS nilai,
+                            SELECT " . PetaAkunCabang::sqlAkun() . " AS akun_id, " . PetaAkunCabang::sqlAkunLawan() . " AS akun_lawan_id,
+                                   d.cabang_kunci, SUM(d.{$kolomSirus}) AS nilai,
                                    " . $this->sqlKeterangan() . " AS keterangan
                               FROM sikeutxn_snap_dtls d
                               JOIN sikeumst_peta_akun_sirus pa ON pa.entitas = ? AND pa.acc_id_sirus = d.txn_acc
                               JOIN sikeumst_peta_akun_sirus pl ON pl.entitas = pa.entitas AND pl.acc_id_sirus = d.txn_acc_k
+                              " . PetaAkunCabang::sqlJoin() . "
                              WHERE d.snap_id = ? AND d.{$kolomSirus} > 0
                                AND pa.dibukukan = '1' AND pl.dibukukan = '1'
                                AND d.txn_date >= TO_DATE(?, 'YYYY-MM-DD') AND d.txn_date < TO_DATE(?, 'YYYY-MM-DD') + 1
-                             GROUP BY pa.akun_id, pl.akun_id, d.cabang_kunci
-                             ORDER BY pa.akun_id, pl.akun_id, d.cabang_kunci)",
+                             GROUP BY " . PetaAkunCabang::sqlAkun() . ", " . PetaAkunCabang::sqlAkunLawan() . ", d.cabang_kunci
+                             ORDER BY 1, 2, 3)",
                         [$jurnalId, $urutTerakhir, $this->entitas, $snapshot->snap_id, $tanggal, $tanggal]
                     );
                 }
@@ -559,7 +571,9 @@ class BukuBesar
                           FROM sikeutxn_snap_dtls d
                           JOIN sikeumst_peta_akun_sirus pa ON pa.entitas = ? AND pa.acc_id_sirus = d.txn_acc
                           JOIN sikeumst_peta_akun_sirus pl ON pl.entitas = pa.entitas AND pl.acc_id_sirus = d.txn_acc_k
-                         WHERE d.snap_id = ? AND d.cabang_kunci = j.cabang_kunci AND pa.akun_id = j.akun_id AND pl.akun_id = j.akun_lawan_id
+                          " . PetaAkunCabang::sqlJoin() . "
+                         WHERE d.snap_id = ? AND d.cabang_kunci = j.cabang_kunci
+                           AND " . PetaAkunCabang::sqlAkun() . " = j.akun_id AND " . PetaAkunCabang::sqlAkunLawan() . " = j.akun_lawan_id
                            AND d.{$kolomSirus} > 0
                            AND d.txn_date >= TO_DATE(?, 'YYYY-MM-DD') AND d.txn_date < TO_DATE(?, 'YYYY-MM-DD') + 1)
                      WHERE j.jurnal_id = ? AND j.keterangan IS NULL AND j.{$kolomJurnal} > 0",
@@ -1029,7 +1043,8 @@ class BukuBesar
                   FROM sikeutxn_snap_dtls d
                   JOIN sikeumst_peta_akun_sirus pa ON pa.entitas = ? AND pa.acc_id_sirus = d.txn_acc
                   JOIN sikeumst_peta_akun_sirus pl ON pl.entitas = pa.entitas AND pl.acc_id_sirus = d.txn_acc_k
-                 WHERE d.snap_id = ? AND d.cabang_kunci = ? AND pa.akun_id = ? AND pl.akun_id = ?
+                  " . PetaAkunCabang::sqlJoin() . "
+                 WHERE d.snap_id = ? AND d.cabang_kunci = ? AND " . PetaAkunCabang::sqlAkun() . " = ? AND " . PetaAkunCabang::sqlAkunLawan() . " = ?
                    AND (d.txn_d <> 0 OR d.txn_k <> 0)
                    AND d.txn_date >= TO_DATE(?, 'YYYY-MM-DD') AND d.txn_date < TO_DATE(?, 'YYYY-MM-DD') + 1
                  ORDER BY d.txn_date, d.txn_name)

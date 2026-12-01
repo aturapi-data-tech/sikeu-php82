@@ -65,3 +65,16 @@ Label cabang (`BukuBesar::labelCabangBaca`) menerima ekspresi SQL SIRUS maupun t
    Peta Akun → Tarik Data → Sahkan.
 5. Uji otomatis: `php artisan test tests/Feature/SumberApiTest.php` (tanpa DB) dan
    `SIKEU_UJI_ORACLE=1 php artisan test tests/Feature/MultiSumberOracleTest.php` (Oracle lokal, dalam transaksi yang di-rollback).
+
+## Peta per label cabang (pengecualian)
+
+Peta akun biasa = satu akun sumber → satu akun SIKEU. Bila satu akun sumber menampung banyak jenis transaksi
+(SIKLIK **4101 PENJUALAN** = obat + jasa dokter + jasa medis + lab + admin), pecah menurut **awalan label** baris
+snapshot (`txn_name`) di **Data Induk › Peta Akun › Peta per Label Cabang** (tabel `sikeumst_peta_akun_cabangs`,
+`database/sql/14_peta_akun_cabang.sql`, kelas `App\Support\PetaAkunCabang`).
+
+- Berlaku di posting, isi keterangan, dan rincian jurnal (satu ekspresi bersama: `NVL(pengecualian, peta biasa)`),
+  untuk sisi akun maupun sisi lawan.
+- Pola yang saling awalan untuk akun yang sama ditolak (satu baris tak boleh cocok dua pola). Tanpa `%`/`_`.
+- Status "masuk pembukuan" tetap dari peta biasa. Perubahan berlaku untuk posting berikutnya — sahkan ulang periode lama.
+- Seed Klinik: `database/sql/15_peta_akun_cabang_klinik.sql` (4101: RJ OBAT/JD/JM/JK/LAB/RAD/RJ ADMIN/RS ADMIN, SLS).
